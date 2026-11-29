@@ -8,6 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::baseline::{read_baseline, write_baseline};
+
 const REPORT_VERSION: u32 = 1;
 
 #[derive(Debug)]
@@ -66,12 +68,7 @@ pub fn run(options: MirrorOptions) -> Result<()> {
     let report = build_report(&root, options.donor_root.as_deref())?;
 
     if options.update_baseline {
-        if let Some(parent) = options.baseline.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        }
-        let json = serde_json::to_string_pretty(&report)?;
-        fs::write(&options.baseline, format!("{json}\n"))
-            .with_context(|| format!("write {}", options.baseline.display()))?;
+        write_baseline(&options.baseline, &report)?;
         println!(
             "updated component mirror baseline: {}",
             options.baseline.display()
@@ -81,7 +78,8 @@ pub fn run(options: MirrorOptions) -> Result<()> {
 
     let mut failures = Vec::new();
     if options.check_baseline {
-        let baseline = read_baseline(&options.baseline)?;
+        let baseline: MirrorReport =
+            read_baseline(&options.baseline, "baseline", "component-mirror")?;
         failures.extend(compare_with_baseline(&baseline, &report));
     }
 
@@ -98,16 +96,6 @@ pub fn run(options: MirrorOptions) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn read_baseline(path: &Path) -> Result<MirrorReport> {
-    let text = fs::read_to_string(path).with_context(|| {
-        format!(
-            "read baseline {}; run `cargo xtask component-mirror --update-baseline` first",
-            path.display()
-        )
-    })?;
-    serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
 fn build_report(root: &Path, donor_root: Option<&Path>) -> Result<MirrorReport> {
