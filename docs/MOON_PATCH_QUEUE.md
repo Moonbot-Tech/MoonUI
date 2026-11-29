@@ -137,6 +137,25 @@ switches them to version dependencies for publish-style output.
      text run (`InspectorText`), noted by `note_drawn_text` in
      `text_system/line.rs`. A frame rendered outside picking mode leaves both
      lists empty.
+   - GPU and present-mode selection (`moon-gpui-wgpu/src/gpu_selection.rs`,
+     re-exported as `gpui_platform::gpu_selection` on Linux and FreeBSD with the
+     `wayland` or `x11` feature): before its first window an application may
+     name an adapter by a stable id and/or a present mode through
+     `set_gpu_selection`, and `list_gpus` lists the adapters with their ids
+     without a window. An id is `pci-<address>` as the Vulkan driver reports it
+     (the driver appended when two drivers serve one card), `<type>-<driver>`
+     for a device without one. An explicit choice is never replaced: an unknown
+     id, an adapter failing the surface test, a mode the surface lacks or one
+     `MESA_VK_WSI_PRESENT_MODE` would replace calls the application's
+     `on_unusable` before the first renderer is built, and is logged and
+     returned as an error after it. Adapter selection in `wgpu_context.rs` logs
+     one `GPU in use` line naming what chose it, plus the known GPU environment
+     overrides; `WgpuRenderer` takes its mode from `resolve_present_mode` and
+     hands the platform preference it was built with, not the resolved mode, to
+     the renderer `recover` rebuilds. A re-sync restores the adapter loop
+     without the explicit-id branch, the inline
+     `preferred_present_mode … unwrap_or(Fifo)` and the
+     `Some(surface_config.present_mode)` in `recover`; keep all three.
 
 2. Zed bugfix candidates kept separate from `gpu_canvas` when possible:
    - Windows DPI/restore-bounds behavior
@@ -217,6 +236,25 @@ switches them to version dependencies for publish-style output.
      during a resize, and `X11Window::drop` one per closed window. A re-sync
      restores the `sync::set_counter` call in `set_bounds`; keep it out, or
      every interactive resize under KWin stalls again.
+   - X11 resize defers GPU surface rebuilds during a drag: a rebuild waits for the
+     GPU to go idle and replaces the swapchain, and on a hybrid machine whose
+     external monitor hangs off a second GPU (reverse PRIME) that stalled the
+     whole X server for seconds on many sizes of a drag. `set_bounds` in
+     `moon-gpui-linux/src/linux/x11/window.rs` rebuilds the surface only for the
+     first size of a burst; a size arriving within `SETTLE` (150 ms,
+     `x11/surface_pacing.rs`) of the previous one being handled is only noted
+     with `WgpuRenderer::defer_drawable_size`, and a move keeps a deferred size
+     deferred. `refresh` asks `apply_deferred_surface_size` before each frame,
+     which rebuilds once the sizes have stopped for `SETTLE` and makes that
+     frame present; the client forces it for a window whose frame clock is
+     stopped (`ConfigureNotify` arm in `client.rs`). While a size is deferred,
+     `wgpu_renderer.rs` presents a `Suboptimal` frame as it is, rebuilds at the
+     deferred size at once on `Lost` / `Outdated`, has `recover` build at the
+     deferred size, and clamps GPU-canvas scissors to the surface. A re-sync
+     restores the unconditional `update_drawable_size` in `set_bounds` and the
+     reconfigure on every `Suboptimal` frame; keep `surface_pacing.rs`, the
+     renderer's deferred size and its three methods, and their calls in
+     `refresh`, `draw` and the client.
    - These are useful upstream fixes on their own. Do not hide them inside
      feature work when preparing Zed pull requests.
 
