@@ -1,3 +1,4 @@
+mod baseline;
 mod component_api;
 mod component_audit;
 mod component_mirror;

@@ -8,6 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::baseline::{read_baseline, write_baseline};
+
 const API_SNAPSHOT_VERSION: u32 = 1;
 
 #[derive(Debug)]
@@ -48,14 +50,7 @@ pub fn run(options: ApiOptions) -> Result<()> {
     let snapshot = build_snapshot(&root)?;
 
     if options.update_baseline {
-        if let Some(parent) = options.baseline.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-        }
-        fs::write(
-            &options.baseline,
-            format!("{}\n", serde_json::to_string_pretty(&snapshot)?),
-        )
-        .with_context(|| format!("write {}", options.baseline.display()))?;
+        write_baseline(&options.baseline, &snapshot)?;
         println!(
             "updated component API baseline: {}",
             options.baseline.display()
@@ -65,7 +60,8 @@ pub fn run(options: ApiOptions) -> Result<()> {
 
     let mut failures = Vec::new();
     if options.check_baseline {
-        let baseline = read_baseline(&options.baseline)?;
+        let baseline: ApiSnapshot =
+            read_baseline(&options.baseline, "API baseline", "component-api")?;
         let approved_removals = approved_api_removals(&root)?;
         failures.extend(compare_api(&baseline, &snapshot, &approved_removals));
     }
@@ -95,16 +91,6 @@ pub fn run(options: ApiOptions) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn read_baseline(path: &Path) -> Result<ApiSnapshot> {
-    let text = fs::read_to_string(path).with_context(|| {
-        format!(
-            "read API baseline {}; run `cargo xtask component-api --update-baseline` first",
-            path.display()
-        )
-    })?;
-    serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
 fn approved_api_removals(root: &Path) -> Result<BTreeSet<ApiItem>> {
