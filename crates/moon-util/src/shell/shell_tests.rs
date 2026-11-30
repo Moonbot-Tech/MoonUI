@@ -41,6 +41,23 @@ fn powershell_rewrites_variables_onto_the_env_drive() {
     assert_eq!(ShellKind::Pwsh.to_shell_variable("plain"), "plain");
 }
 
+/// Catches `to_cmd_variable` / `to_powershell_variable` turning a lone `$`
+/// task argument into the empty references `%%` and `$env:`, so cmd prints
+/// `%%` and PowerShell prints `$env:` where the task asked for a `$`. A lone
+/// `$` names no variable (POSIX `sh` prints it as a literal `$`), so it is
+/// expected back unchanged, the answer `to_nushell_variable` already gives.
+#[test]
+fn cmd_and_powershell_keep_a_lone_dollar_literal() {
+    for kind in [
+        ShellKind::Cmd,
+        ShellKind::PowerShell,
+        ShellKind::Pwsh,
+        ShellKind::Nushell,
+    ] {
+        assert_eq!(kind.to_shell_variable("$"), "$");
+    }
+}
+
 /// Catches `to_cmd_variable` / `to_powershell_variable` cutting the last byte
 /// off a `${...` argument that does not end in `}`: a bare `${` underflows the
 /// slice and `${Aé` cuts inside `é`, so `ShellBuilder::build` panics on such a

@@ -251,7 +251,9 @@ impl ShellKind {
     ///
     /// `$NAME` passes everything after the `$` to `wrap`; `${NAME}` passes the
     /// text between the braces. The input is returned unchanged when it does
-    /// not start with `$`, when a `${` form has no trailing `}` (there is no
+    /// not start with `$`, when it is a lone `$` (there is no name to render,
+    /// so it stays a literal `$`, as [`Self::to_nushell_variable`] keeps it),
+    /// when a `${` form has no trailing `}` (there is no
     /// braced name to unwrap, so nothing is cut), and for a `${NAME:-DEFAULT}`
     /// substitution, which this rewrite does not handle, so such a task fails
     /// to run in cmd or PowerShell.
@@ -266,6 +268,9 @@ impl ShellKind {
                 input.into()
             }
         } else if let Some(var_str) = input.strip_prefix('$') {
+            if var_str.is_empty() {
+                return input.into();
+            }
             wrap(var_str)
         } else {
             input.into()
