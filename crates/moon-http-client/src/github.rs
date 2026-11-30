@@ -38,8 +38,59 @@ pub async fn latest_github_release(
     http: Arc<dyn HttpClient>,
 ) -> anyhow::Result<GithubRelease> {
     let url = format!("{GITHUB_API_URL}/repos/{repo_name_with_owner}/releases");
+    let body = fetch_github_api_body(&url, http.as_ref()).await?;
 
-    let request = Request::get(&url)
+    let releases = match serde_json::from_slice::<Vec<GithubRelease>>(body.as_slice()) {
+        Ok(releases) => releases,
+
+        Err(err) => {
+            log_undeserializable_body(&err, &body);
+            anyhow::bail!("error deserializing latest release: {err:?}");
+        }
+    };
+
+    let mut release = releases
+        .into_iter()
+        .filter(|release| !require_assets || !release.assets.is_empty())
+        .find(|release| release.pre_release == pre_release)
+        .context("finding a prerelease")?;
+    strip_sha256_digest_prefixes(&mut release);
+    Ok(release)
+}
+
+pub async fn get_release_by_tag_name(
+    repo_name_with_owner: &str,
+    tag: &str,
+    http: Arc<dyn HttpClient>,
+) -> anyhow::Result<GithubRelease> {
+    let mut url = Url::parse(&format!(
+        "{GITHUB_API_URL}/repos/{repo_name_with_owner}/releases/tags"
+    ))?;
+    // Tags may contain `#`, `%` and other characters that need to be escaped; `/` stays a
+    // path separator.
+    url.path_segments_mut()
+        .map_err(|()| anyhow!("cannot modify url path segments"))?
+        .extend(tag.split('/'));
+
+    let body = fetch_github_api_body(url.as_str(), http.as_ref()).await?;
+
+    let mut release = serde_json::from_slice::<GithubRelease>(body.as_slice()).map_err(|err| {
+        log_undeserializable_body(&err, &body);
+        anyhow!("error deserializing GitHub release: {err:?}")
+    })?;
+    strip_sha256_digest_prefixes(&mut release);
+
+    Ok(release)
+}
+
+/// Sends a GET request for the GitHub API `url` and returns the response body.
+///
+/// The request follows every redirect and, when the `GITHUB_TOKEN` environment variable is set,
+/// carries it as a bearer token. Errors when the request cannot be built, sent or read, and when
+/// GitHub answers with a 4xx status, quoting the body in the error; a response with any other
+/// status returns its body for the caller to deserialize.
+async fn fetch_github_api_body(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
+    let request = Request::get(url)
         .follow_redirects(crate::RedirectPolicy::FollowAll)
         .when_some(std::env::var("GITHUB_TOKEN").ok(), |builder, token| {
             builder.header("Authorization", format!("Bearer {}", token))
@@ -66,84 +117,22 @@ pub async fn latest_github_release(
         );
     }
 
-    let releases = match serde_json::from_slice::<Vec<GithubRelease>>(body.as_slice()) {
-        Ok(releases) => releases,
-
-        Err(err) => {
-            log::error!("Error deserializing: {err:?}");
-            log::error!(
-                "GitHub API response text: {:?}",
-                String::from_utf8_lossy(body.as_slice())
-            );
-            anyhow::bail!("error deserializing latest release: {err:?}");
-        }
-    };
-
-    let mut release = releases
-        .into_iter()
-        .filter(|release| !require_assets || !release.assets.is_empty())
-        .find(|release| release.pre_release == pre_release)
-        .context("finding a prerelease")?;
-    release.assets.iter_mut().for_each(|asset| {
-        if let Some(digest) = &mut asset.digest
-            && let Some(stripped) = digest.strip_prefix("sha256:")
-        {
-            *digest = stripped.to_owned();
-        }
-    });
-    Ok(release)
+    Ok(body)
 }
 
-pub async fn get_release_by_tag_name(
-    repo_name_with_owner: &str,
-    tag: &str,
-    http: Arc<dyn HttpClient>,
-) -> anyhow::Result<GithubRelease> {
-    let mut url = Url::parse(&format!(
-        "{GITHUB_API_URL}/repos/{repo_name_with_owner}/releases/tags"
-    ))?;
-    // Tags may contain `#`, `%` and other characters that need to be escaped; `/` stays a
-    // path separator.
-    url.path_segments_mut()
-        .map_err(|()| anyhow!("cannot modify url path segments"))?
-        .extend(tag.split('/'));
+/// Logs a GitHub API response `body` that failed to deserialize, together with the serde `err`.
+fn log_undeserializable_body(err: &serde_json::Error, body: &[u8]) {
+    log::error!("Error deserializing: {err:?}");
+    log::error!(
+        "GitHub API response text: {:?}",
+        String::from_utf8_lossy(body)
+    );
+}
 
-    let request = Request::get(url.as_str())
-        .follow_redirects(crate::RedirectPolicy::FollowAll)
-        .when_some(std::env::var("GITHUB_TOKEN").ok(), |builder, token| {
-            builder.header("Authorization", format!("Bearer {}", token))
-        })
-        .body(Default::default())?;
-
-    let mut response = http
-        .send(request)
-        .await
-        .context("error fetching latest release")?;
-
-    let mut body = Vec::new();
-    let status = response.status();
-    response
-        .body_mut()
-        .read_to_end(&mut body)
-        .await
-        .context("error reading latest release")?;
-
-    if status.is_client_error() {
-        let text = String::from_utf8_lossy(body.as_slice());
-        bail!(
-            "status error {}, response: {text:?}",
-            response.status().as_u16()
-        );
-    }
-
-    let mut release = serde_json::from_slice::<GithubRelease>(body.as_slice()).map_err(|err| {
-        log::error!("Error deserializing: {err:?}");
-        log::error!(
-            "GitHub API response text: {:?}",
-            String::from_utf8_lossy(body.as_slice())
-        );
-        anyhow!("error deserializing GitHub release: {err:?}")
-    })?;
+/// Removes the `sha256:` algorithm prefix the GitHub API puts on asset digests, so every digest
+/// of `release` is the bare hex hash the download functions compare against. A digest without
+/// that prefix, or a missing one, is left as it is.
+fn strip_sha256_digest_prefixes(release: &mut GithubRelease) {
     release.assets.iter_mut().for_each(|asset| {
         if let Some(digest) = &mut asset.digest
             && let Some(stripped) = digest.strip_prefix("sha256:")
@@ -151,8 +140,6 @@ pub async fn get_release_by_tag_name(
             *digest = stripped.to_owned();
         }
     });
-
-    Ok(release)
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
