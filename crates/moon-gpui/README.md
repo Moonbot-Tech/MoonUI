@@ -34,7 +34,7 @@ The features on `moon-gpui-platform` (depended on as `gpui_platform`) are platfo
     gpui_platform = { package = "moon-gpui-platform", git = "https://github.com/Moonbot-Tech/MoonUI", branch = "master", features = ["font-kit"] }
     ```
 
-- **Linux / FreeBSD** — enable at least one windowing backend for desktop windows: `wayland`, `x11`, or both. These features also compile the renderer and text system, so no separate text feature is needed.
+- **Linux / FreeBSD** — enable at least one windowing backend for desktop windows: `wayland`, `x11`, or both. These features also compile the renderer and text system, so no separate text feature is needed. With either of them on, `gpui_platform::gpu_selection` lets the application choose the GPU adapter and present mode before its first window (`set_gpu_selection`) and list the adapters it can name (`list_gpus`); by default the renderer picks both itself.
 
     ```toml
     gpui_platform = { package = "moon-gpui-platform", git = "https://github.com/Moonbot-Tech/MoonUI", branch = "master", features = ["wayland", "x11"] }
