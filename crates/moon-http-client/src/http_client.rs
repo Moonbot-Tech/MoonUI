@@ -281,12 +281,7 @@ impl HttpClientWithUrl {
     /// Builds a Zed Cloud URL using the given path.
     pub fn build_zed_cloud_url(&self, path: &str) -> Result<Url> {
         let base_url = self.base_url();
-        let base_api_url = match base_url.as_ref() {
-            "https://zed.dev" => "https://cloud.zed.dev",
-            "https://staging.zed.dev" => "https://cloud.zed.dev",
-            "http://localhost:3000" => "http://localhost:8787",
-            other => other,
-        };
+        let base_api_url = zed_cloud_base_url(&base_url);
 
         Ok(Url::parse(&format!("{}{}", base_api_url, path))?)
     }
@@ -294,12 +289,7 @@ impl HttpClientWithUrl {
     /// Builds a Zed Cloud URL using the given path and query params.
     pub fn build_zed_cloud_url_with_query(&self, path: &str, query: impl Serialize) -> Result<Url> {
         let base_url = self.base_url();
-        let base_api_url = match base_url.as_ref() {
-            "https://zed.dev" => "https://cloud.zed.dev",
-            "https://staging.zed.dev" => "https://cloud.zed.dev",
-            "http://localhost:3000" => "http://localhost:8787",
-            other => other,
-        };
+        let base_api_url = zed_cloud_base_url(&base_url);
         let query = serde_urlencoded::to_string(&query)?;
         Ok(Url::parse(&format!("{}{}?{}", base_api_url, path, query))?)
     }
@@ -340,6 +330,18 @@ impl HttpClient for HttpClientWithUrl {
     #[cfg(feature = "test-support")]
     fn as_fake(&self) -> &FakeHttpClient {
         self.client.as_fake()
+    }
+}
+
+/// Returns the Zed Cloud host for a client base URL: production and staging Zed both use
+/// `https://cloud.zed.dev`, local development uses `http://localhost:8787`, and any other base
+/// URL is returned unchanged.
+fn zed_cloud_base_url(base_url: &str) -> &str {
+    match base_url {
+        "https://zed.dev" => "https://cloud.zed.dev",
+        "https://staging.zed.dev" => "https://cloud.zed.dev",
+        "http://localhost:3000" => "http://localhost:8787",
+        other => other,
     }
 }
 
