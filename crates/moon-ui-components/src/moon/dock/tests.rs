@@ -390,6 +390,161 @@ fn move_panel_to_tabs_ignores_self_drop_before_take(cx: &mut gpui::TestAppContex
     });
 }
 
+/// Return the stable names of a tab or tile strip in order.
+fn strip_names(items: &[Rc<dyn PanelView>], cx: &gpui::App) -> Vec<String> {
+    items
+        .iter()
+        .map(|panel| panel.panel_name(cx).to_string())
+        .collect()
+}
+
+/// Catches resolving the split target before removal in `dock.rs:DockArea::move_panel_to_split`:
+/// taking the only panel of the left slot collapses the root split, so the stale path `[1]` no
+/// longer exists and the moved panel would be appended to the target tabs instead of split below.
+#[gpui::test]
+fn move_panel_to_split_resolves_target_after_take(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut dock = DockArea::test_with_center(DockItem::Split {
+            horizontal: true,
+            sizes: Vec::new(),
+            items: vec![
+                DockItem::Panel(panel("moved")),
+                DockItem::Tabs {
+                    items: vec![panel("target_a"), panel("target_b")],
+                    active_ix: 0,
+                },
+            ],
+        });
+
+        assert!(dock.move_panel_to_split(
+            "moved",
+            DockRoot::Center,
+            &[1],
+            DockSplitPlacement::Bottom,
+            cx,
+        ));
+
+        let DockItem::Split {
+            horizontal, items, ..
+        } = &dock.center
+        else {
+            panic!("a bottom split must wrap the re-resolved target");
+        };
+        assert!(!*horizontal);
+        assert_eq!(items.len(), 2);
+        let DockItem::Tabs { items: tabs, .. } = &items[0] else {
+            panic!("the target tab strip must stay first");
+        };
+        assert_eq!(strip_names(tabs, cx), vec!["target_a", "target_b"]);
+        let DockItem::Panel(moved) = &items[1] else {
+            panic!("the moved panel must become the bottom slot");
+        };
+        assert_eq!(moved.panel_name(cx).as_ref(), "moved");
+    });
+}
+
+/// Catches taking the source before the self-drop guard in
+/// `dock.rs:DockArea::move_panel_to_split`, which would remove a panel when it is split against
+/// itself.
+#[gpui::test]
+fn move_panel_to_split_ignores_self_drop_before_take(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let mut dock = DockArea::test_with_center(DockItem::Panel(panel("only")));
+
+        assert!(!dock.move_panel_to_split(
+            "only",
+            DockRoot::Center,
+            &[],
+            DockSplitPlacement::Right,
+            cx,
+        ));
+
+        let DockItem::Panel(panel) = &dock.center else {
+            panic!("self-drop must leave the original panel in place");
+        };
+        assert_eq!(panel.panel_name(cx).as_ref(), "only");
+    });
+}
+
+/// Catches the refused-insertion fallback of `dock.rs:DockArea::move_panel_to_tabs` collapsing the
+/// whole center into the moved panel: a tile target refuses tab insertion, so the panel must join
+/// the first remaining tab strip, or, with none left, a new bottom slot beside the old center,
+/// and the move still reports failure.
+#[gpui::test]
+fn move_panel_to_tabs_falls_back_without_replacing_the_center(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let tiles = || DockItem::Tiles {
+            items: vec![panel("tile_a"), panel("tile_b")],
+            metas: Vec::new(),
+        };
+
+        let mut dock = DockArea::test_with_center(DockItem::Split {
+            horizontal: true,
+            sizes: Vec::new(),
+            items: vec![
+                DockItem::Tabs {
+                    items: vec![panel("moved"), panel("keep"), panel("other")],
+                    active_ix: 0,
+                },
+                tiles(),
+            ],
+        });
+        assert!(!dock.move_panel_to_tabs("moved", DockRoot::Center, &[1], 0, cx));
+        let DockItem::Split { items, .. } = &dock.center else {
+            panic!("the root split must survive a refused tab insertion");
+        };
+        let DockItem::Tabs {
+            items: tabs,
+            active_ix,
+        } = &items[0]
+        else {
+            panic!("the source strip keeps two panels and stays a tab strip");
+        };
+        assert_eq!(strip_names(tabs, cx), vec!["keep", "other", "moved"]);
+        assert_eq!(*active_ix, 2);
+        let DockItem::Tiles {
+            items: tile_items, ..
+        } = &items[1]
+        else {
+            panic!("the refusing tile target must stay unchanged");
+        };
+        assert_eq!(strip_names(tile_items, cx), vec!["tile_a", "tile_b"]);
+
+        let mut dock = DockArea::test_with_center(DockItem::Split {
+            horizontal: true,
+            sizes: Vec::new(),
+            items: vec![
+                DockItem::Tabs {
+                    items: vec![panel("moved"), panel("keep")],
+                    active_ix: 0,
+                },
+                tiles(),
+            ],
+        });
+        assert!(!dock.move_panel_to_tabs("moved", DockRoot::Center, &[1], 0, cx));
+        let DockItem::Split {
+            horizontal, items, ..
+        } = &dock.center
+        else {
+            panic!("with no tab strip left the old center must be wrapped, not replaced");
+        };
+        assert!(!*horizontal);
+        assert_eq!(items.len(), 2);
+        let DockItem::Split { items: old, .. } = &items[0] else {
+            panic!("the old center must stay first");
+        };
+        let DockItem::Panel(keep) = &old[0] else {
+            panic!("the source strip collapses to its remaining panel");
+        };
+        assert_eq!(keep.panel_name(cx).as_ref(), "keep");
+        assert!(matches!(old[1], DockItem::Tiles { .. }));
+        let DockItem::Panel(moved) = &items[1] else {
+            panic!("the moved panel must become the new bottom slot");
+        };
+        assert_eq!(moved.panel_name(cx).as_ref(), "moved");
+    });
+}
+
 /// Catches rebuilding `dock.rs:DockArea::apply_named_layout` through panel factories, which would
 /// reset local filters or duplicate lifecycle hooks when restoring Classic.
 #[gpui::test]
