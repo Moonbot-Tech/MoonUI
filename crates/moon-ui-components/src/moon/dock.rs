@@ -2321,13 +2321,31 @@ impl DockArea {
         }
     }
 
-    fn move_panel_to_tabs(
+    /// Move a named panel next to the panels of a target slot through one insertion step.
+    ///
+    /// The target slot is remembered by an anchor, the name of another panel in it, because
+    /// taking the moved panel can collapse its old node and shift `path`; the anchor re-resolves
+    /// the slot after the take. A slot holding only the moved panel (a drop onto itself) has no
+    /// anchor and is refused before anything is taken, so the layout stays intact. When `insert`
+    /// refuses the re-resolved slot, the panel joins the first tab strip of `root`, or, with none
+    /// there, a new bottom slot beside the center, which is never replaced.
+    ///
+    /// Args:
+    ///     panel_name: Stable name of the moved panel.
+    ///     root: Dock root containing the target slot.
+    ///     path: Split-only path to the target slot before the take.
+    ///     cx: Application context used to resolve panel names.
+    ///     insert: Places the taken panel at the re-resolved path; returns whether it did.
+    ///
+    /// Returns:
+    ///     Whether `insert` placed the panel; `false` also after a fallback placement.
+    fn move_panel_with(
         &mut self,
         panel_name: &str,
         root: DockRoot,
         path: &[usize],
-        target_ix: usize,
         cx: &App,
+        insert: impl FnOnce(&mut Self, &[usize], Rc<dyn PanelView>) -> bool,
     ) -> bool {
         let anchor = self
             .root_item_mut(root)
@@ -2346,7 +2364,7 @@ impl DockArea {
                     .and_then(|it| it.find_panel_path(a, cx))
             })
             .unwrap_or_else(|| path.to_vec());
-        if self.insert_panel_into_tabs(root, &target_path, target_ix, panel.clone()) {
+        if insert(self, &target_path, panel.clone()) {
             true
         } else {
             let pushed = self
@@ -2363,6 +2381,20 @@ impl DockArea {
             }
             false
         }
+    }
+
+    /// Move a named panel into the tab group at `path`, inserting it at `target_ix`.
+    fn move_panel_to_tabs(
+        &mut self,
+        panel_name: &str,
+        root: DockRoot,
+        path: &[usize],
+        target_ix: usize,
+        cx: &App,
+    ) -> bool {
+        self.move_panel_with(panel_name, root, path, cx, |dock, target_path, panel| {
+            dock.insert_panel_into_tabs(root, target_path, target_ix, panel)
+        })
     }
 
     /// Move and activate a panel between tab groups only when the layout editor is enabled.
@@ -2503,6 +2535,7 @@ impl DockArea {
         true
     }
 
+    /// Move a named panel beside the slot at `path`, splitting it on the `placement` edge.
     fn move_panel_to_split(
         &mut self,
         panel_name: &str,
@@ -2511,50 +2544,9 @@ impl DockArea {
         placement: DockSplitPlacement,
         cx: &App,
     ) -> bool {
-        // «Якорь» целевого слота — имя соседней панели в нём (до take). take может схлопнуть
-        // узел и сдвинуть path; по якорю находим целевой слот заново уже после take.
-        let anchor = self
-            .root_item_mut(root)
-            .and_then(|it| Self::item_at_path_mut(it, path))
-            .and_then(|it| it.first_panel_name_excluding(panel_name, cx));
-        // anchor=None → целевой слот содержит ТОЛЬКО саму перетаскиваемую панель (дроп на
-        // себя): split бессмыслен. Отменяем ДО take, чтобы не остаться без якоря и не
-        // разрушить раскладку. Панель остаётся на месте.
-        if anchor.is_none() {
-            return false;
-        }
-        let Some(panel) = self.take_panel_named_for_move(panel_name, cx) else {
-            return false;
-        };
-        // Пересчитываем путь к целевому слоту по якорю (path мог устареть после take).
-        let target_path = anchor
-            .as_deref()
-            .and_then(|a| {
-                self.root_item_mut(root)
-                    .and_then(|it| it.find_panel_path(a, cx))
-            })
-            .unwrap_or_else(|| path.to_vec());
-        if self.split_item_with_panel(root, &target_path, placement, panel.clone()) {
-            true
-        } else {
-            // НЕ разрушаем центр (старый with_panel_added схлопывал всё в Tabs[panel]):
-            // возвращаем панель вкладкой в первый Tabs.
-            let pushed = self
-                .root_item_mut(root)
-                .map(|it| it.try_push_into_first_tabs(panel.clone()))
-                .unwrap_or(false);
-            if !pushed {
-                // Нет ни одного Tabs — добавляем панель отдельным слотом снизу, НЕ заменяя
-                // центр (with_panel_added схлопывал всё в Tabs[panel] → на весь экран).
-                let existing = std::mem::replace(&mut self.center, DockItem::Empty);
-                self.center = DockItem::Split {
-                    horizontal: false,
-                    items: vec![existing, DockItem::Panel(panel)],
-                    sizes: Vec::new(),
-                };
-            }
-            false
-        }
+        self.move_panel_with(panel_name, root, path, cx, |dock, target_path, panel| {
+            dock.split_item_with_panel(root, target_path, placement, panel)
+        })
     }
 
     fn set_changed_size(slot: &mut f32, size: f32) -> bool {
