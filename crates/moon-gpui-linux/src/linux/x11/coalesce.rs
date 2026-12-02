@@ -3,7 +3,10 @@
 //! Free of every X type so that it, and its test, compile on any host: see
 //! `display/geometry.rs`.
 
-use std::{collections::HashSet, hash::Hash};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 /// For each entry, whether a later entry carries the same key.
 ///
@@ -19,6 +22,24 @@ pub(crate) fn superseded<K: Eq + Hash>(keys: &[Option<K>]) -> Vec<bool> {
         }
     }
     marks
+}
+
+/// The keys whose entries do not all carry the value of that key's last entry.
+///
+/// Once `superseded` drops the earlier entries, the kept one alone no longer shows that the
+/// value changed within the batch: a batch `B, A` keeps `A`, which can equal what the key held
+/// before the batch.
+pub(crate) fn changed_within<K: Eq + Hash + Clone, V: Eq>(
+    entries: &[Option<(K, V)>],
+) -> HashSet<K> {
+    let mut last = HashMap::new();
+    let mut changed = HashSet::new();
+    for (key, value) in entries.iter().rev().flatten() {
+        if *last.entry(key).or_insert(value) != value {
+            changed.insert(key.clone());
+        }
+    }
+    changed
 }
 
 #[cfg(test)]

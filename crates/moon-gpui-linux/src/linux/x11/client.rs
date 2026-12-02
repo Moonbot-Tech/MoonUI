@@ -44,7 +44,7 @@ use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11Displays, X11WindowStatePtr, XcbAtoms,
     XimCallbackEvent, XimHandler, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
-    coalesce::superseded,
+    coalesce::{changed_within, superseded},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
     pressed_button_from_mask, watch_monitor_changes, xcb_flush,
 };
@@ -674,6 +674,34 @@ impl X11Client {
                 })
                 .collect();
             if configured.iter().flatten().nth(1).is_some() {
+                // A window whose dropped sizes differ from the kept one was resized within the
+                // batch even when the kept size equals the stored one; `set_bounds` then must not
+                // take that event's frame-relative origin as a move's. A kept synthetic event
+                // carries root coordinates (ICCCM 4.1.5) and is trusted as before.
+                let sizes: Vec<_> = events
+                    .iter()
+                    .map(|event| match event {
+                        Event::ConfigureNotify(event) => {
+                            Some((event.window, (event.width, event.height)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for window in changed_within(&sizes) {
+                    let kept_is_real = events
+                        .iter()
+                        .rev()
+                        .find(|event| {
+                            matches!(event, Event::ConfigureNotify(event) if event.window == window)
+                        })
+                        .is_some_and(|event| event.server_generated());
+                    if !kept_is_real {
+                        continue;
+                    }
+                    if let Some(window) = self.get_window(window) {
+                        window.note_resized_in_batch();
+                    }
+                }
                 let superseded = superseded(&configured);
                 let mut skipped_sizes: HashMap<xproto::Window, u32> = HashMap::default();
                 for (window, skip) in configured.iter().zip(&superseded) {

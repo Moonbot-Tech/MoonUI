@@ -310,6 +310,9 @@ pub struct X11WindowState {
     resize_diag: ResizeDiag,
     /// Which sizes rebuild the GPU surface at once and when a deferred rebuild is due.
     surface_pacing: SurfacePacing,
+    /// The client dropped ConfigureNotify events of another size before the next one: that one
+    /// is a resize's, whose origin is not the window's, even when its size equals `bounds`.
+    resized_in_batch: bool,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
     renderer: WgpuRenderer,
@@ -882,6 +885,7 @@ impl X11WindowState {
                 sync_answer_due: None,
                 resize_diag: ResizeDiag::default(),
                 surface_pacing: SurfacePacing::default(),
+                resized_in_batch: false,
             })
         });
 
@@ -1319,6 +1323,12 @@ impl X11WindowStatePtr {
         state.resize_diag.answered(since.elapsed());
     }
 
+    /// Mark the window as resized within the batch just read: the next `set_bounds` asks the
+    /// server for the origin, see `resized_in_batch`.
+    pub fn note_resized_in_batch(&self) {
+        self.state.borrow_mut().resized_in_batch = true;
+    }
+
     /// Count sizes of this window that were dropped unapplied because a newer one had arrived.
     pub fn note_skipped_sizes(&self, count: u32) {
         self.state
@@ -1482,8 +1492,11 @@ impl X11WindowStatePtr {
                 || bounds.size.height != state.bounds.size.height;
 
             // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
+            // because it contains wrong values. So does the last event of a resize whose
+            // earlier sizes the client dropped, even if it ends on the stored size.
+            let resized_in_batch = std::mem::take(&mut state.resized_in_batch);
+            let origin_from_server = is_resize || resized_in_batch;
+            if origin_from_server {
                 state.bounds.size = bounds.size;
             } else {
                 state.bounds = bounds;
@@ -1498,7 +1511,7 @@ impl X11WindowStatePtr {
             // once and not once per question.
             let server_started = Instant::now();
             let extent = self.xcb.get_geometry(self.x_window);
-            let origin = is_resize.then(|| {
+            let origin = origin_from_server.then(|| {
                 self.xcb
                     .translate_coordinates(self.x_window, state.x_root_window, 0, 0)
             });
