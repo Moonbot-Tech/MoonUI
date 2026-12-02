@@ -636,9 +636,19 @@ impl<'a, T: Item> Iterator for Iter<'a, T> {
         None
     }
 
-    fn last(mut self) -> Option<Self::Item> {
-        self.stack.clear();
-        self.tree.rightmost_leaf().last()
+    fn last(self) -> Option<Self::Item> {
+        // `next` leaves every stack entry at the child it last went through, so once each one
+        // points at its node's final child the tree's last item has already been yielded.
+        let yielded_last = !self.stack.is_empty()
+            && self
+                .stack
+                .iter()
+                .all(|entry| entry.index() + 1 == entry.tree.0.child_summaries().len());
+        if yielded_last {
+            None
+        } else {
+            self.tree.rightmost_leaf().last()
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
