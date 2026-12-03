@@ -898,6 +898,8 @@ impl Paragraph {
 }
 
 impl Paragraph {
+    /// Converts the paragraph's inline text to markdown, for [`BlockNode::to_markdown`].
+    #[cfg(test)]
     fn to_markdown(&self) -> String {
         let mut text = self
             .children
@@ -945,7 +947,7 @@ impl BlockNode {
     /// Converts the node to markdown format.
     ///
     /// This is used to generate markdown for test.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn to_markdown(&self) -> String {
         match self {
             BlockNode::Root { children, .. } => children
