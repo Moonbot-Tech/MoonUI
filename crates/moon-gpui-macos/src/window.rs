@@ -2526,8 +2526,55 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
     lock.start_display_link();
+    let native_window = lock.native_window;
     drop(lock);
+    unsafe { detach_child_window_on_foreign_screen(native_window) };
     update_window_scale_factor(&window_state);
+}
+
+/// Breaks the AppKit parent/child link of an owned floating window once it lands on a
+/// different screen than its owner, and makes sure it is still on screen afterwards.
+///
+/// AppKit keeps a child window on its parent's Space. With "Displays have separate Spaces"
+/// (the macOS default) every display is its own Space, so dragging a child onto another
+/// display makes AppKit hide it there, and `setExcludedFromWindowsMenu:` (set when the link
+/// was made) leaves no Window-menu entry to bring it back. Dropping the link lets the window
+/// stay where the user put it, with the owner unmoved. The window stays independent for the
+/// rest of its life; while child and owner share a display nothing changes.
+///
+/// Only the key window is detached. The window the user drags is key (a floating window is
+/// an `NSPanel` that can become key), while a child carried along by a drag of its OWNER is
+/// not: an offset child can reach the other display before the owner does, and detaching it
+/// there would strand it mid-drag instead of letting it follow the owner.
+///
+/// The window is re-shown only when AppKit has already ordered it out — not when it is
+/// miniaturized or the whole app is hidden, which are the user's own choices.
+unsafe fn detach_child_window_on_foreign_screen(native_window: id) {
+    unsafe {
+        let parent: id = msg_send![native_window, parentWindow];
+        if parent.is_null() || native_window.isKeyWindow() == NO {
+            return;
+        }
+        let screen = native_window.screen();
+        let parent_screen: id = msg_send![parent, screen];
+        if screen.is_null()
+            || parent_screen.is_null()
+            || display_id_for_screen(screen) == display_id_for_screen(parent_screen)
+        {
+            return;
+        }
+
+        let _: () = msg_send![parent, removeChildWindow: native_window];
+        let _: () = msg_send![native_window, setExcludedFromWindowsMenu: NO];
+
+        let visible: BOOL = msg_send![native_window, isVisible];
+        let miniaturized: BOOL = msg_send![native_window, isMiniaturized];
+        let app: id = NSApplication::sharedApplication(nil);
+        let app_hidden: BOOL = msg_send![app, isHidden];
+        if visible == NO && miniaturized == NO && app_hidden == NO {
+            native_window.orderFront_(nil);
+        }
+    }
 }
 
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {

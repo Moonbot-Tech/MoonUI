@@ -1764,6 +1764,9 @@ pub enum WindowRelationship {
     ///
     /// Backends map this to the native non-modal owner/child primitive:
     /// Win32 owned windows, AppKit child windows, Wayland xdg parent, or X11 transient-for.
+    /// On macOS the child link lasts only while the window shares its owner's display: once
+    /// the user drags it onto another display it becomes an independent window, because
+    /// AppKit would otherwise hide a child that leaves its parent's Space.
     Owned {
         /// The GPUI window that owns this native window.
         owner: AnyWindowHandle,
