@@ -345,6 +345,11 @@ fn zed_cloud_base_url(base_url: &str) -> &str {
     }
 }
 
+/// Returns the proxy configured by the first non-empty variable among `ALL_PROXY`, `HTTPS_PROXY`
+/// and `HTTP_PROXY` (each upper-case name checked before its lower-case one), a scheme-less
+/// `host:port` value read as an HTTP proxy. An empty variable counts as unset, as curl treats it, so an exported
+/// empty `ALL_PROXY` does not hide a later variable. Returns `None` when no variable is set or the
+/// chosen value does not parse.
 pub fn read_proxy_from_env() -> Option<Url> {
     const ENV_VARS: &[&str] = &[
         "ALL_PROXY",
@@ -357,7 +362,7 @@ pub fn read_proxy_from_env() -> Option<Url> {
 
     ENV_VARS
         .iter()
-        .find_map(|var| std::env::var(var).ok())
+        .find_map(|var| std::env::var(var).ok().filter(|value| !value.is_empty()))
         .and_then(|env| parse_proxy_env_value(&env))
 }
 
