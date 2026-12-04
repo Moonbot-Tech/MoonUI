@@ -499,6 +499,16 @@ impl WindowsWindow {
         }
         .or_else(WindowsDisplay::primary_monitor)
         .context("failed to find any monitor")?;
+        // The requested bounds are logical pixels of the TARGET display, so they convert to device
+        // pixels at that display's scale. Chosen once, before the window exists, because the same
+        // rectangle has to serve both the creation call and the placement applied after it.
+        let display_scale_factor = display.scale_factor();
+        let initial_bounds = if display.check_given_bounds(params.bounds) {
+            params.bounds
+        } else {
+            display.default_bounds()
+        }
+        .to_device_pixels(display_scale_factor);
         let appearance = system_appearance().unwrap_or_default();
         let mut context = WindowCreateContext {
             inner: None,
@@ -520,16 +530,24 @@ impl WindowsWindow {
             invalidate_devices,
             parent_hwnd,
         };
+        // Create the window ON its target display rather than at `CW_USEDEFAULT`. A per-monitor
+        // DPI aware window takes the DPI of the monitor it is created on; one born on a 125%
+        // primary and then placed on a 100% monitor receives `WM_DPICHANGED`, whose suggested
+        // rectangle rescales the placement just applied — every reopen shrank the window by the
+        // ratio of the two scales and moved it by the difference of their frame offsets. The
+        // frame offsets are not known before the window exists, so the client rectangle stands in
+        // for the outer one here; the placement below widens it by the real frame, on the same
+        // monitor and at the same DPI.
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                initial_bounds.origin.x.0,
+                initial_bounds.origin.y.0,
+                initial_bounds.size.width.0,
+                initial_bounds.size.height.0,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -547,18 +565,11 @@ impl WindowsWindow {
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.border_offset.update(hwnd)?;
-        let display_scale_factor = display.scale_factor();
         this.state.scale_factor.set(display_scale_factor);
         this.state
             .direct_manipulation
             .set_scale_factor(display_scale_factor);
-        let placement = retrieve_window_placement(
-            hwnd,
-            display,
-            params.bounds,
-            display_scale_factor,
-            &this.state.border_offset,
-        )?;
+        let placement = retrieve_window_placement(hwnd, initial_bounds, &this.state.border_offset)?;
         if params.show {
             unsafe { SetWindowPlacement(hwnd, &placement)? };
         } else {
@@ -1562,11 +1573,13 @@ fn calculate_client_rect(
     }
 }
 
+/// Build the placement that puts a new window's client area at `bounds`.
+///
+/// `bounds` is already in device pixels of the target display — the rectangle the window was
+/// created at — so this only widens it by the frame the window turned out to have.
 fn retrieve_window_placement(
     hwnd: HWND,
-    display: WindowsDisplay,
-    initial_bounds: Bounds<Pixels>,
-    display_scale_factor: f32,
+    bounds: Bounds<DevicePixels>,
     border_offset: &WindowBorderOffset,
 ) -> Result<WINDOWPLACEMENT> {
     let mut placement = WINDOWPLACEMENT {
@@ -1574,16 +1587,6 @@ fn retrieve_window_placement(
         ..Default::default()
     };
     unsafe { GetWindowPlacement(hwnd, &mut placement)? };
-    // the bounds may be not inside the display
-    let bounds = if display.check_given_bounds(initial_bounds) {
-        initial_bounds
-    } else {
-        display.default_bounds()
-    };
-    // Initial HWND DPI can still reflect the primary/current monitor here.
-    // Stored window bounds are in the target display's logical coordinate space,
-    // so placement must round-trip through that display's DPI scale.
-    let bounds = bounds.to_device_pixels(display_scale_factor);
     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
     Ok(placement)
 }
