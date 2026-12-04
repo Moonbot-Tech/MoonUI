@@ -25,7 +25,6 @@ const INJECTION_PARSE_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// A syntax highlighter that supports incremental parsing, multiline text,
 /// and caching of highlight results.
-#[allow(unused)]
 pub struct SyntaxHighlighter {
     language: SharedString,
     query: Option<Query>,
@@ -33,16 +32,8 @@ pub struct SyntaxHighlighter {
     injections_query: Option<Arc<Query>>,
     injection_queries: HashMap<SharedString, Query>,
 
-    locals_pattern_index: usize,
-    highlights_pattern_index: usize,
-    // highlight_indices: Vec<Option<Highlight>>,
-    non_local_variable_patterns: Vec<bool>,
     injection_content_capture_index: Option<u32>,
     injection_language_capture_index: Option<u32>,
-    local_scope_capture_index: Option<u32>,
-    local_def_capture_index: Option<u32>,
-    local_def_value_capture_index: Option<u32>,
-    local_ref_capture_index: Option<u32>,
 
     /// The last parsed source text.
     text: Rope,
@@ -290,24 +281,16 @@ impl SyntaxHighlighter {
         query_source.push_str(&config.injections);
         let locals_query_offset = query_source.len();
         query_source.push_str(&config.locals);
-        let highlights_query_offset = query_source.len();
         query_source.push_str(&config.highlights);
 
-        // Construct a single query by concatenating the three query strings, but record the
-        // range of pattern indices that belong to each individual string.
+        // Construct a single query by concatenating the three query strings, but count the
+        // patterns that belong to the injections string, which comes first.
         let mut query = Query::new(&config.language, &query_source).context("new query")?;
 
         let mut locals_pattern_index = 0;
-        let mut highlights_pattern_index = 0;
         for i in 0..(query.pattern_count()) {
-            let pattern_offset = query.start_byte_for_pattern(i);
-            if pattern_offset < highlights_query_offset {
-                if pattern_offset < highlights_query_offset {
-                    highlights_pattern_index += 1;
-                }
-                if pattern_offset < locals_query_offset {
-                    locals_pattern_index += 1;
-                }
+            if query.start_byte_for_pattern(i) < locals_query_offset {
+                locals_pattern_index += 1;
             }
         }
 
@@ -325,17 +308,6 @@ impl SyntaxHighlighter {
             query.disable_pattern(pattern_index);
         }
 
-        // Find all of the highlighting patterns that are disabled for nodes that
-        // have been identified as local variables.
-        let non_local_variable_patterns = (0..query.pattern_count())
-            .map(|i| {
-                query
-                    .property_predicates(i)
-                    .iter()
-                    .any(|(prop, positive)| !*positive && prop.key.as_ref() == "local")
-            })
-            .collect();
-
         // Store the numeric ids for all of the special captures.
         let injection_content_capture_index = injections_query.as_ref().and_then(|q| {
             q.capture_names()
@@ -349,20 +321,6 @@ impl SyntaxHighlighter {
                 .position(|name| *name == "injection.language")
                 .map(|i| i as u32)
         });
-        let mut local_def_capture_index = None;
-        let mut local_def_value_capture_index = None;
-        let mut local_ref_capture_index = None;
-        let mut local_scope_capture_index = None;
-        for (i, name) in query.capture_names().iter().enumerate() {
-            let i = Some(i as u32);
-            match *name {
-                "local.definition" => local_def_capture_index = i,
-                "local.definition-value" => local_def_value_capture_index = i,
-                "local.reference" => local_ref_capture_index = i,
-                "local.scope" => local_scope_capture_index = i,
-                _ => {}
-            }
-        }
 
         let mut injection_queries = HashMap::new();
         for inj_language in config.injection_languages.iter() {
@@ -382,23 +340,14 @@ impl SyntaxHighlighter {
             }
         }
 
-        // let highlight_indices = vec![None; query.capture_names().len()];
-
         Ok(Self {
             language: config.name.clone(),
             query: Some(query),
             injections_query,
             injection_queries,
 
-            locals_pattern_index,
-            highlights_pattern_index,
-            non_local_variable_patterns,
             injection_content_capture_index,
             injection_language_capture_index,
-            local_scope_capture_index,
-            local_def_capture_index,
-            local_def_value_capture_index,
-            local_ref_capture_index,
             text: Rope::new(),
             parser,
             tree: None,
