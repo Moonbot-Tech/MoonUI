@@ -168,6 +168,30 @@ switches them to version dependencies for publish-style output.
      0; every other show keeps the default path. A re-sync restores the
      two-argument handler without `lparam`; keep the `SW_PARENTOPENING` branch
      and the `lparam` passed from the `WM_SHOWWINDOW` arm.
+   - Windows creates each window on its target monitor: Zed creates the HWND at
+     `CW_USEDEFAULT`, where Windows chooses the display (the primary one in
+     practice), and places it afterwards; when that display and the target
+     differ in scale the `WM_DPICHANGED` that follows rescales the placement
+     just applied, so every reopen on a 100% secondary beside a 125% primary
+     shrank the window. `WindowsWindow::new` in
+     `moon-gpui-windows/src/window.rs` converts the requested (or default)
+     bounds to device pixels of the target display once, passes them to
+     `CreateWindowExW`, and hands the same rectangle to
+     `retrieve_window_placement`, which only widens it by the frame. A re-sync
+     restores the four `CW_USEDEFAULT` arguments and the display and scale
+     parameters of `retrieve_window_placement`; keep the creation at
+     `initial_bounds`.
+   - macOS owned windows survive a drag to another display: AppKit keeps a
+     child window on its parent's Space, and with "Displays have separate
+     Spaces" a child dragged onto another display was hidden, with no
+     Window-menu entry to bring it back. `window_did_change_screen` in
+     `moon-gpui-macos/src/window.rs` calls
+     `detach_child_window_on_foreign_screen`, which drops the child link of the
+     key window once it is on a display other than its owner's, lists it in the
+     Window menu again and orders it front when it is no longer visible, unless
+     it is miniaturized or the application is hidden; a
+     child carried along by its owner's drag is not key and stays linked. A
+     re-sync restores the handler without that call; keep it.
    - A window move does not redraw: Zed routes the platform's moved callback
      through `Window::bounds_changed`, which refreshes unconditionally, so every
      step of a window drag rebuilt the whole element tree for an unchanged
@@ -232,8 +256,12 @@ switches them to version dependencies for publish-style output.
      applies only the newest ConfigureNotify of a window per batch
      (`x11/coalesce.rs`), a resize asks the server for the extent and the root
      origin in one round trip and stores that origin, and the counter write no
-     longer waits for a reply. `x11/resize_diag.rs` logs one line per second
-     during a resize, and `X11Window::drop` one per closed window. A re-sync
+     longer waits for a reply. A window whose batch dropped a size other than
+     the kept, server-generated one is marked (`changed_within`,
+     `note_resized_in_batch`), so a resize that ends back on the stored size
+     still asks for the origin instead of storing the event's frame-relative
+     one as a move. `x11/resize_diag.rs` logs one line per second during a
+     resize, and `X11Window::drop` one per closed window. A re-sync
      restores the `sync::set_counter` call in `set_bounds`; keep it out, or
      every interactive resize under KWin stalls again.
    - X11 resize defers GPU surface rebuilds during a drag: a rebuild waits for the
