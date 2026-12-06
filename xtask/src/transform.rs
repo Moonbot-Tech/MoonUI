@@ -172,7 +172,7 @@ fn transform_crate(
     }
 
     // Extract just the crate name from path (e.g., "refineable/derive_refineable" -> "derive_refineable")
-    let crate_name = crate_path.rsplit('/').next().unwrap_or(crate_path);
+    let crate_name = crate_name_from_path(crate_path);
     let package_name = moon_package_name(crate_name);
     let dest_dir = output_dir.join(&package_name);
 
