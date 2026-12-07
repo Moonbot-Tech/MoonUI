@@ -258,14 +258,20 @@ fn compare_profiles(args: &[String]) {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
+            // A run file is `<ident>.<crate>.json`. Crate names carry no dot, so
+            // the last dot splits the ident from the crate even when the ident
+            // itself holds dots, and the ident must match exactly: a bare
+            // prefix test would read `main-fix.*.json` as part of run `main`.
+            let Some((run_ident, prefix)) = name
+                .strip_suffix(".json")
+                .and_then(|stem| stem.rsplit_once('.'))
+            else {
+                continue;
+            };
 
             // A little helper to avoid code duplication. Reads the `output` from
             // a json file, then merges it into what we have so far.
             let read_into = |output: &mut Output| {
-                let mut elems = name.split('.').skip(1);
-                let prefix = elems.next().unwrap();
-                assert_eq!("json", elems.next().unwrap());
-                assert!(elems.next().is_none());
                 let mut buffer = Vec::new();
                 let _ = OpenOptions::new()
                     .read(true)
@@ -277,9 +283,9 @@ fn compare_profiles(args: &[String]) {
                 output.merge(o_other, prefix);
             };
 
-            if name.starts_with(ident_old) {
+            if run_ident == ident_old.as_str() {
                 read_into(&mut outputs_old);
-            } else if name.starts_with(ident_new) {
+            } else if run_ident == ident_new.as_str() {
                 read_into(&mut outputs_new);
             }
         }
