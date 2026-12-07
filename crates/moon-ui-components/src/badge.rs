@@ -13,19 +13,6 @@ enum BadgeVariant {
     Icon(Box<Icon>),
 }
 
-#[allow(unused)]
-impl BadgeVariant {
-    #[inline]
-    fn is_icon(&self) -> bool {
-        matches!(self, BadgeVariant::Icon(_))
-    }
-
-    #[inline]
-    fn is_number(&self) -> bool {
-        matches!(self, BadgeVariant::Number)
-    }
-}
-
 /// A badge for displaying a count, dot, or icon on an element.
 #[derive(IntoElement)]
 pub struct Badge {
