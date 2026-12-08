@@ -292,24 +292,14 @@ pub(super) fn contract_checks(root: &Path) -> Result<Vec<ContractCheck>> {
                 && !facade.contains("dock::"),
             "legacy Longbridge dock must stay manifest-owned as Internal and must not be exported through the public moon_ui facade",
         ),
-        ContractCheck {
-            id: "mirror.class_matches_donor_drift".to_string(),
-            status: if mirror_class_drift_issues.is_empty() {
-                ContractStatus::Pass
-            } else {
-                ContractStatus::Fail
-            },
-            severity: ContractSeverity::Critical,
-            verifier: ContractVerifier::StructuralSource,
-            details: if mirror_class_drift_issues.is_empty() {
-                "Mirror components have zero donor drift; TrackedFork components have reviewed donor drift within manifest budget".to_string()
-            } else {
-                format!(
-                    "component class and donor drift are inconsistent: {}",
-                    mirror_class_drift_issues.join("; ")
-                )
-            },
-        },
+        issue_list_check(
+            "mirror.class_matches_donor_drift",
+            ContractVerifier::StructuralSource,
+            &mirror_class_drift_issues,
+            "Mirror components have zero donor drift; TrackedFork components have reviewed donor drift within manifest budget",
+            "component class and donor drift are inconsistent",
+            "; ",
+        ),
         pass_if(
             "root.moon_owned_type",
             ContractSeverity::Guardrail,
@@ -581,43 +571,22 @@ pub(super) fn contract_checks(root: &Path) -> Result<Vec<ContractCheck>> {
                 "gallery visual golden snapshot(s) are missing"
             },
         ),
-        ContractCheck {
-            id: "gallery.manifest_coverage".to_string(),
-            status: if gallery_missing.is_empty() {
-                ContractStatus::Pass
-            } else {
-                ContractStatus::Fail
-            },
-            severity: ContractSeverity::Critical,
-            verifier: ContractVerifier::StructuralSource,
-            details: if gallery_missing.is_empty() {
-                "gallery coverage must include every public manifest component".to_string()
-            } else {
-                format!(
-                    "gallery coverage is missing public manifest component(s): {}",
-                    gallery_missing.join(", ")
-                )
-            },
-        },
-        ContractCheck {
-            id: "gallery.visual_coverage".to_string(),
-            status: if visual_missing.is_empty() {
-                ContractStatus::Pass
-            } else {
-                ContractStatus::Fail
-            },
-            severity: ContractSeverity::Critical,
-            verifier: ContractVerifier::VisualGolden,
-            details: if visual_missing.is_empty() {
-                "gallery dark/light golden snapshots must be committed for every gallery page"
-                    .to_string()
-            } else {
-                format!(
-                    "missing committed gallery golden snapshot(s): {}",
-                    visual_missing.join(", ")
-                )
-            },
-        },
+        issue_list_check(
+            "gallery.manifest_coverage",
+            ContractVerifier::StructuralSource,
+            &gallery_missing,
+            "gallery coverage must include every public manifest component",
+            "gallery coverage is missing public manifest component(s)",
+            ", ",
+        ),
+        issue_list_check(
+            "gallery.visual_coverage",
+            ContractVerifier::VisualGolden,
+            &visual_missing,
+            "gallery dark/light golden snapshots must be committed for every gallery page",
+            "missing committed gallery golden snapshot(s)",
+            ", ",
+        ),
     ];
     let produced_contracts = checks
         .iter()
@@ -631,24 +600,14 @@ pub(super) fn contract_checks(root: &Path) -> Result<Vec<ContractCheck>> {
         .difference(&produced_contracts)
         .map(|id| (*id).to_string())
         .collect::<Vec<_>>();
-    checks.push(ContractCheck {
-        id: "manifest.contracts_have_verifiers".to_string(),
-        status: if missing_contract_checks.is_empty() {
-            ContractStatus::Pass
-        } else {
-            ContractStatus::Fail
-        },
-        severity: ContractSeverity::Critical,
-        verifier: ContractVerifier::StructuralSource,
-        details: if missing_contract_checks.is_empty() {
-            "every contract named by the component manifest has an audit verifier".to_string()
-        } else {
-            format!(
-                "manifest contract(s) without audit verifier: {}",
-                missing_contract_checks.join(", ")
-            )
-        },
-    });
+    checks.push(issue_list_check(
+        "manifest.contracts_have_verifiers",
+        ContractVerifier::StructuralSource,
+        &missing_contract_checks,
+        "every contract named by the component manifest has an audit verifier",
+        "manifest contract(s) without audit verifier",
+        ", ",
+    ));
     checks.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(checks)
 }
@@ -942,6 +901,35 @@ fn pass_if(
         severity,
         verifier,
         details: details.to_string(),
+    }
+}
+
+/// Build a critical contract result from a list of found issues.
+///
+/// Passes with `pass_details` when `issues` is empty; otherwise fails with `fail_prefix`, a colon
+/// and every issue in order joined by `separator`.
+fn issue_list_check(
+    id: &str,
+    verifier: ContractVerifier,
+    issues: &[String],
+    pass_details: &str,
+    fail_prefix: &str,
+    separator: &str,
+) -> ContractCheck {
+    let (status, details) = if issues.is_empty() {
+        (ContractStatus::Pass, pass_details.to_string())
+    } else {
+        (
+            ContractStatus::Fail,
+            format!("{fail_prefix}: {}", issues.join(separator)),
+        )
+    };
+    ContractCheck {
+        id: id.to_string(),
+        status,
+        severity: ContractSeverity::Critical,
+        verifier,
+        details,
     }
 }
 
