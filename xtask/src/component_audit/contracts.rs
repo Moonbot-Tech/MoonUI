@@ -15,6 +15,9 @@ use super::{
     read,
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Builds the semantic component checks from the manifest, sources, and registered Rust tests.
 ///
 /// Returns an error when an input cannot be read or parsed.
