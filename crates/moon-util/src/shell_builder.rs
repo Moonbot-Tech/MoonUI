@@ -147,6 +147,13 @@ impl ShellBuilder {
                     combined_command.push_str("}");
                 }
                 ShellKind::Cmd => {
+                    // cmd reads a lone digit right before `<` as the handle to
+                    // redirect (`2<` is stderr), which would swallow a trailing
+                    // single-digit argument; a space keeps it a word. Otherwise
+                    // the redirect stays glued so `echo` prints no trailing space.
+                    if ends_with_lone_digit(&combined_command) {
+                        combined_command.push(' ');
+                    }
                     combined_command.push_str("< NUL");
                 }
             }
@@ -209,6 +216,17 @@ impl ShellBuilder {
     pub fn kind(&self) -> ShellKind {
         self.kind
     }
+}
+
+/// Whether `command` ends in a single digit that cmd would take as a
+/// redirection handle: the digit starts a token, i.e. it follows nothing or
+/// one of cmd's token delimiters or command operators.
+fn ends_with_lone_digit(command: &str) -> bool {
+    let mut chars = command.chars().rev();
+    chars.next().is_some_and(|last| last.is_ascii_digit())
+        && chars.next().is_none_or(|before| {
+            matches!(before, ' ' | '\t' | ',' | ';' | '=' | '&' | '|' | '(' | ')')
+        })
 }
 
 #[cfg(test)]

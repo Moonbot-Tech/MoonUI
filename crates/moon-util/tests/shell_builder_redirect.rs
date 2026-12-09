@@ -117,3 +117,20 @@ fn no_task_command_keeps_the_configured_arguments_only() {
         expected
     );
 }
+
+/// Catches the cmd stdin redirect being glued onto a trailing lone-digit
+/// argument: cmd reads a single digit right before `<` as the handle to
+/// redirect (Microsoft's "Using command redirection operators": `2<` is
+/// handle 2), so `echo a 2< NUL` drops the `2` and prints `a`. The expected
+/// output is what cmd prints for `echo a 2`, hand-checked in a console.
+#[cfg(windows)]
+#[test]
+fn cmd_redirect_keeps_a_trailing_single_digit_argument() {
+    let output = ShellBuilder::new(&Shell::Program("cmd".to_owned()), true)
+        .non_interactive()
+        .redirect_stdin_to_dev_null()
+        .build_std_command(Some("echo".to_owned()), &["a".to_owned(), "2".to_owned()])
+        .output()
+        .expect("cmd runs");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "a 2");
+}
