@@ -149,6 +149,22 @@ impl Kbd {
             "cmd" => keys.push('⌘'),
             #[cfg(not(target_os = "macos"))]
             "cmd" => keys.push_str("Win"),
+            // A shortcut that IS one modifier reaches here under `Keystroke::parse`'s own name for
+            // it ("control", not "ctrl"), which the fallback below would spell out as written.
+            // Same labels as `MoonKbd::format_keystroke`.
+            #[cfg(target_os = "macos")]
+            "control" => keys.push('⌃'),
+            #[cfg(not(target_os = "macos"))]
+            "control" => keys.push_str("Ctrl"),
+            #[cfg(target_os = "macos")]
+            "platform" => keys.push('⌘'),
+            #[cfg(not(target_os = "macos"))]
+            "platform" => keys.push_str("Win"),
+            "function" => keys.push_str("Fn"),
+            #[cfg(target_os = "macos")]
+            "capslock" => keys.push('⇪'),
+            #[cfg(not(target_os = "macos"))]
+            "capslock" => keys.push_str("Caps Lock"),
             #[cfg(target_os = "macos")]
             "space" => keys.push_str("Space"),
             #[cfg(target_os = "macos")]
@@ -319,6 +335,31 @@ mod tests {
                 Kbd::format(&Keystroke::parse("alt-tab").unwrap()),
                 "Alt+Tab"
             );
+        }
+    }
+
+    /// Catches `Kbd::format` losing the arms for a shortcut that is one modifier or Caps Lock:
+    /// `Keystroke::parse` names those keys "control", "platform", "function" and "capslock", and
+    /// the capitalising fallback would show a tooltip or menu shortcut as "Control", "Platform",
+    /// "Function", "Capslock" — while `MoonKbd::format_keystroke` labels the same keys
+    /// Ctrl / Win / Fn / Caps Lock (macOS ⌃ / ⌘ / Fn / ⇪), as printed on the keyboard.
+    #[test]
+    fn format_labels_modifier_only_and_capslock_shortcuts() {
+        use super::Kbd;
+        use gpui::Keystroke;
+
+        let format = |input: &str| Kbd::format(&Keystroke::parse(input).unwrap());
+
+        if cfg!(target_os = "macos") {
+            assert_eq!(format("ctrl"), "⌃");
+            assert_eq!(format("cmd"), "⌘");
+            assert_eq!(format("fn"), "Fn");
+            assert_eq!(format("capslock"), "⇪");
+        } else {
+            assert_eq!(format("ctrl"), "Ctrl");
+            assert_eq!(format("cmd"), "Win");
+            assert_eq!(format("fn"), "Fn");
+            assert_eq!(format("capslock"), "Caps Lock");
         }
     }
 }
