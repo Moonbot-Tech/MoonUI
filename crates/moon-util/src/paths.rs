@@ -1028,6 +1028,19 @@ impl Default for PathMatcher {
     }
 }
 
+/// Consumes the run of consecutive ASCII digits at the front of `iter` and returns it,
+/// leaving the iterator on the first non-digit character (or at its end).
+fn take_ascii_digits<I>(iter: &mut std::iter::Peekable<I>) -> String
+where
+    I: Iterator<Item = char>,
+{
+    let mut digits = String::new();
+    while let Some(c) = iter.next_if(char::is_ascii_digit) {
+        digits.push(c);
+    }
+    digits
+}
+
 /// Compares two sequences of consecutive digits for natural sorting.
 ///
 /// This function is a core component of natural sorting that handles numeric comparison
@@ -1069,27 +1082,8 @@ fn compare_numeric_segments<I>(
 where
     I: Iterator<Item = char>,
 {
-    // Collect all consecutive digits into strings
-    let mut a_num_str = String::new();
-    let mut b_num_str = String::new();
-
-    while let Some(&c) = a_iter.peek() {
-        if !c.is_ascii_digit() {
-            break;
-        }
-
-        a_num_str.push(c);
-        a_iter.next();
-    }
-
-    while let Some(&c) = b_iter.peek() {
-        if !c.is_ascii_digit() {
-            break;
-        }
-
-        b_num_str.push(c);
-        b_iter.next();
-    }
+    let a_num_str = take_ascii_digits(a_iter);
+    let b_num_str = take_ascii_digits(b_iter);
 
     // First compare lengths (handle leading zeros)
     match a_num_str.len().cmp(&b_num_str.len()) {
