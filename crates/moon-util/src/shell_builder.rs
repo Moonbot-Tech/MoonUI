@@ -143,8 +143,10 @@ impl ShellBuilder {
                     combined_command.push_str("\n) </dev/null");
                 }
                 ShellKind::PowerShell | ShellKind::Pwsh => {
+                    // The closing brace goes on its own line so a trailing
+                    // `# comment` in the task command cannot swallow it.
                     combined_command.insert_str(0, "$null | & {");
-                    combined_command.push_str("}");
+                    combined_command.push_str("\n}");
                 }
                 ShellKind::Cmd => {
                     // cmd reads a lone digit right before `<` as the handle to

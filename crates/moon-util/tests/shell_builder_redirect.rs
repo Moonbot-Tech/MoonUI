@@ -52,7 +52,7 @@ fn build_no_quote_wraps_each_shell_family_for_a_null_stdin() {
         no_quote_redirected("powershell", "echo", &["a b"]),
         (
             "powershell".to_owned(),
-            vec!["-C".to_owned(), "$null | & {echo a b}".to_owned()]
+            vec!["-C".to_owned(), "$null | & {echo a b\n}".to_owned()]
         )
     );
     assert_eq!(
@@ -77,7 +77,7 @@ fn build_wraps_powershell_and_cmd_for_a_null_stdin() {
         quoted_redirected("powershell", "echo", &["hi"]),
         (
             "powershell".to_owned(),
-            vec!["-C".to_owned(), "$null | & {echo hi}".to_owned()]
+            vec!["-C".to_owned(), "$null | & {echo hi\n}".to_owned()]
         )
     );
     assert_eq!(
@@ -133,4 +133,28 @@ fn cmd_redirect_keeps_a_trailing_single_digit_argument() {
         .output()
         .expect("cmd runs");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "a 2");
+}
+
+/// Catches the PowerShell stdin wrapper closing its script block on the
+/// task command's own line: a trailing `# comment` then swallows the `}` and
+/// the task fails to parse. Expected stdout is what
+/// `powershell -C "echo hi # note"` prints (`about_Comments`: a `#` comment
+/// runs to the end of the line).
+#[cfg(windows)]
+#[test]
+fn powershell_redirect_keeps_a_trailing_comment_closed() {
+    let (program, args) = ShellBuilder::new(&Shell::Program("powershell".to_owned()), true)
+        .non_interactive()
+        .redirect_stdin_to_dev_null()
+        .build(Some("echo hi # note".to_owned()), &[]);
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .expect("powershell runs");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "hi");
 }
