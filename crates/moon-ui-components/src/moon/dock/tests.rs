@@ -2287,3 +2287,169 @@ fn a_see_through_panel_body_stays_unpainted_and_the_gap_opens_only_under_the_fac
         }
     }
 }
+
+/// Describe a dock node's structure as text: panel names, tab index, tile metas and split sizes.
+fn dock_shape(item: &DockItem, cx: &gpui::App) -> String {
+    let names = |panels: &[Rc<dyn PanelView>]| {
+        panels
+            .iter()
+            .map(|panel| panel.panel_name(cx).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    match item {
+        DockItem::Empty => "empty".to_string(),
+        DockItem::Panel(panel) => panel.panel_name(cx).to_string(),
+        DockItem::Tabs { items, active_ix } => format!("tabs[{}]@{active_ix}", names(items)),
+        DockItem::Tiles { items, metas } => format!(
+            "tiles[{}]{:?}",
+            names(items),
+            metas
+                .iter()
+                .map(|meta| (meta.x, meta.y, meta.w, meta.h, meta.z_index))
+                .collect::<Vec<_>>()
+        ),
+        DockItem::Split {
+            horizontal,
+            items,
+            sizes,
+        } => format!(
+            "split-{}[{}]{sizes:?}",
+            if *horizontal { "h" } else { "v" },
+            items
+                .iter()
+                .map(|item| dock_shape(item, cx))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
+}
+
+/// Catches `dock/tree.rs:DockItem::take_panel_named` or `extract_panels_named` reshaping what
+/// survives a removal: an emptied container must collapse to `Empty` and a lone survivor to its
+/// bare node, the active tab must clamp into range, tiles and splits must keep each survivor's own
+/// meta or size (a missing tile meta takes the method's fallback), and duplicates must come back
+/// in the order each method promises.
+#[gpui::test]
+fn removing_a_named_panel_collapses_tabs_tiles_and_splits(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        let meta = |ix: usize| TileMeta {
+            x: 1.0,
+            y: 2.0,
+            w: 30.0,
+            h: 40.0,
+            z_index: ix,
+        };
+        let custom_fallback = |ix: usize| TileMeta {
+            x: 7.0,
+            y: 8.0,
+            w: 90.0,
+            h: 60.0,
+            z_index: ix,
+        };
+        let take = |item: DockItem| {
+            let (item, taken) = item.take_panel_named("x", cx);
+            (dock_shape(&item, cx), taken)
+        };
+        let extract = |item: DockItem| {
+            let (item, removed) = item.extract_panels_named("x", cx, custom_fallback);
+            (dock_shape(&item, cx), removed)
+        };
+
+        let tabs = |items: Vec<Rc<dyn PanelView>>, active_ix| DockItem::Tabs { items, active_ix };
+        for (item, expected) in [
+            (
+                tabs(vec![panel("a"), panel("x"), panel("b")], 2),
+                "tabs[a,b]@1",
+            ),
+            (
+                tabs(vec![panel("x"), panel("a"), panel("b")], 0),
+                "tabs[a,b]@0",
+            ),
+            (tabs(vec![panel("x"), panel("a")], 1), "a"),
+            (tabs(vec![panel("x"), panel("x")], 0), "empty"),
+        ] {
+            assert_eq!(take(item.clone()).0, expected);
+            assert_eq!(extract(item).0, expected);
+        }
+
+        let tiles = DockItem::Tiles {
+            items: vec![panel("a"), panel("x"), panel("b")],
+            metas: vec![meta(0)],
+        };
+        assert_eq!(
+            take(tiles.clone()).0,
+            "tiles[a,b][(1.0, 2.0, 30.0, 40.0, 0), (48.0, 48.0, 320.0, 200.0, 2)]"
+        );
+        assert_eq!(
+            extract(tiles).0,
+            "tiles[a,b][(1.0, 2.0, 30.0, 40.0, 0), (7.0, 8.0, 90.0, 60.0, 2)]"
+        );
+        let lone_tile = DockItem::Tiles {
+            items: vec![panel("x"), panel("a")],
+            metas: vec![meta(0), meta(1)],
+        };
+        assert_eq!(take(lone_tile.clone()).0, "a");
+        assert_eq!(extract(lone_tile).0, "a");
+        let empty_tiles = DockItem::Tiles {
+            items: vec![panel("x")],
+            metas: Vec::new(),
+        };
+        assert_eq!(take(empty_tiles.clone()).0, "empty");
+        assert_eq!(extract(empty_tiles).0, "empty");
+
+        let split = DockItem::Split {
+            horizontal: true,
+            items: vec![
+                DockItem::Panel(panel("x")),
+                tabs(vec![panel("a"), panel("x"), panel("b")], 1),
+                DockItem::Panel(panel("c")),
+            ],
+            sizes: vec![Some(1.0), Some(2.0)],
+        };
+        assert_eq!(
+            take(split.clone()).0,
+            "split-h[tabs[a,b]@1,c][Some(2.0), None]"
+        );
+        assert_eq!(extract(split).0, "split-h[tabs[a,b]@1,c][Some(2.0), None]");
+        let lone_split = DockItem::Split {
+            horizontal: false,
+            items: vec![DockItem::Panel(panel("x")), DockItem::Panel(panel("a"))],
+            sizes: vec![Some(1.0), Some(2.0)],
+        };
+        assert_eq!(take(lone_split.clone()).0, "a");
+        assert_eq!(extract(lone_split).0, "a");
+        let empty_split = DockItem::Split {
+            horizontal: false,
+            items: vec![DockItem::Panel(panel("x")), DockItem::Empty],
+            sizes: Vec::new(),
+        };
+        assert_eq!(take(empty_split.clone()).0, "empty");
+        assert_eq!(extract(empty_split).0, "empty");
+
+        // Duplicates: `take` keeps the last match of a leaf and the first child that matched;
+        // `extract` returns every occurrence in tree order.
+        let (x1, x2, x3) = (panel("x"), panel("x"), panel("x"));
+        let duplicates = DockItem::Split {
+            horizontal: true,
+            items: vec![
+                DockItem::Tabs {
+                    items: vec![x1.clone(), x2.clone(), panel("a")],
+                    active_ix: 0,
+                },
+                DockItem::Panel(x3.clone()),
+            ],
+            sizes: Vec::new(),
+        };
+        let (shape, taken) = take(duplicates.clone());
+        assert_eq!(shape, "a");
+        assert!(Rc::ptr_eq(&taken.expect("a match is taken"), &x2));
+        let (shape, removed) = extract(duplicates);
+        assert_eq!(shape, "a");
+        assert_eq!(removed.len(), 3);
+        for (removed, expected) in removed.iter().zip([&x1, &x2, &x3]) {
+            assert!(Rc::ptr_eq(removed, expected));
+        }
+        assert!(take(DockItem::Panel(panel("a"))).1.is_none());
+    });
+}
