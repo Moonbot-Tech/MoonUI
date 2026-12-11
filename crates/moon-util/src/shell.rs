@@ -234,8 +234,22 @@ impl ShellKind {
 
     /// Rewrites a POSIX `$NAME` / `${NAME}` argument into cmd's `%NAME%`.
     ///
+    /// A bare `$NAME` ends at the first `/` or `\`, so `$HOME/bin` becomes
+    /// `%HOME%/bin`. No other character ends it: cmd names allow `(`, `)` and
+    /// `.` (`%ProgramFiles(x86)%`), and once a `:` starts a cmd modifier
+    /// (`%HOME:~0,3%`, `%PATH:a/b=x%`) a separator belongs to the modifier, so
+    /// the whole argument stays one name.
+    ///
     /// Any other input comes back unchanged; see [`Self::rewrite_env_reference`].
     fn to_cmd_variable(input: &str) -> String {
+        if let Some(var_str) = input.strip_prefix('$')
+            && !var_str.starts_with('{')
+            && let Some(end) = var_str.find([':', '/', '\\']).filter(|&end| end > 0)
+            && !var_str[end..].starts_with(':')
+        {
+            let (name, path) = var_str.split_at(end);
+            return format!("%{}%{}", name, path);
+        }
         Self::rewrite_env_reference(input, |name| format!("%{}%", name))
     }
 
