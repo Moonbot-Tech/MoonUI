@@ -58,6 +58,35 @@ fn cmd_and_powershell_keep_a_lone_dollar_literal() {
     }
 }
 
+/// Catches `to_cmd_variable` wrapping a path suffix into the variable name, so
+/// `$HOME/bin` reaches cmd as `%HOME/bin%`, a variable that does not exist,
+/// and cmd prints it literally. cmd names allow `(`, `)` and `.`
+/// (`%ProgramFiles(x86)%`) and a `:` modifier may itself hold a separator
+/// (`%PATH:a/b=x%`, substitution), so only a path separator before any `:`
+/// ends the name; the inputs that already work are expected back as before.
+#[test]
+fn cmd_ends_a_dollar_name_at_a_path_separator() {
+    assert_eq!(ShellKind::Cmd.to_shell_variable("$HOME/bin"), "%HOME%/bin");
+    assert_eq!(
+        ShellKind::Cmd.to_shell_variable("$HOME\\bin\\x"),
+        "%HOME%\\bin\\x"
+    );
+    assert_eq!(
+        ShellKind::Cmd.to_shell_variable("$ProgramFiles(x86)"),
+        "%ProgramFiles(x86)%"
+    );
+    assert_eq!(
+        ShellKind::Cmd.to_shell_variable("$HOME:~0,3"),
+        "%HOME:~0,3%"
+    );
+    assert_eq!(
+        ShellKind::Cmd.to_shell_variable("$PATH:a/b=x"),
+        "%PATH:a/b=x%"
+    );
+    assert_eq!(ShellKind::Cmd.to_shell_variable("$A_1.txt"), "%A_1.txt%");
+    assert_eq!(ShellKind::Cmd.to_shell_variable("C:/x"), "C:/x");
+}
+
 /// Catches `to_cmd_variable` / `to_powershell_variable` cutting the last byte
 /// off a `${...` argument that does not end in `}`: a bare `${` underflows the
 /// slice and `${Aé` cuts inside `é`, so `ShellBuilder::build` panics on such a
