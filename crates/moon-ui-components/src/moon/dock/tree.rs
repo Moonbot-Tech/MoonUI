@@ -526,6 +526,15 @@ impl DockItem {
         }
     }
 
+    /// Remove every occurrence of one stable panel name and hand back one of them for a move.
+    ///
+    /// Args:
+    ///     panel_name: Stable logical name to take from this topology node.
+    ///     cx: Application context used to resolve live panel names.
+    ///
+    /// Returns:
+    ///     The normalized topology node and the taken panel: the last match of a tab strip or
+    ///     tile set, the first child's match in a split, or `None` when nothing matched.
     pub(super) fn take_panel_named(
         self,
         panel_name: &str,
@@ -550,15 +559,7 @@ impl DockItem {
                         kept.push(panel);
                     }
                 }
-                let item = match kept.len() {
-                    0 => DockItem::Empty,
-                    1 => DockItem::Panel(kept.remove(0)),
-                    len => DockItem::Tabs {
-                        items: kept,
-                        active_ix: active_ix.min(len.saturating_sub(1)),
-                    },
-                };
-                (item, taken)
+                (Self::from_kept_tabs(kept, active_ix), taken)
             }
             DockItem::Tiles { items, metas } => {
                 let mut taken = None;
@@ -569,24 +570,15 @@ impl DockItem {
                         taken = Some(panel);
                     } else {
                         kept_items.push(panel);
-                        kept_metas.push(metas.get(ix).copied().unwrap_or(TileMeta {
-                            x: 12.0 + ix as f32 * 18.0,
-                            y: 12.0 + ix as f32 * 18.0,
-                            w: 320.0,
-                            h: 200.0,
-                            z_index: ix,
-                        }));
+                        kept_metas.push(
+                            metas
+                                .get(ix)
+                                .copied()
+                                .unwrap_or_else(|| default_tile_meta(ix)),
+                        );
                     }
                 }
-                let item = match kept_items.len() {
-                    0 => DockItem::Empty,
-                    1 => DockItem::Panel(kept_items.remove(0)),
-                    _ => DockItem::Tiles {
-                        items: kept_items,
-                        metas: kept_metas,
-                    },
-                };
-                (item, taken)
+                (Self::from_kept_tiles(kept_items, kept_metas), taken)
             }
             DockItem::Split {
                 horizontal,
@@ -606,16 +598,10 @@ impl DockItem {
                         kept_sizes.push(sizes.get(ix).copied().unwrap_or(None));
                     }
                 }
-                let item = match kept_items.len() {
-                    0 => DockItem::Empty,
-                    1 => kept_items.remove(0),
-                    _ => DockItem::Split {
-                        horizontal,
-                        items: kept_items,
-                        sizes: kept_sizes,
-                    },
-                };
-                (item, taken)
+                (
+                    Self::from_kept_split(horizontal, kept_items, kept_sizes),
+                    taken,
+                )
             }
         }
     }
@@ -657,15 +643,7 @@ impl DockItem {
                         kept.push(panel);
                     }
                 }
-                let item = match kept.len() {
-                    0 => DockItem::Empty,
-                    1 => DockItem::Panel(kept.remove(0)),
-                    len => DockItem::Tabs {
-                        items: kept,
-                        active_ix: active_ix.min(len.saturating_sub(1)),
-                    },
-                };
-                (item, removed)
+                (Self::from_kept_tabs(kept, active_ix), removed)
             }
             DockItem::Tiles { items, metas } => {
                 let mut kept_items = Vec::with_capacity(items.len());
@@ -684,15 +662,7 @@ impl DockItem {
                         );
                     }
                 }
-                let item = match kept_items.len() {
-                    0 => DockItem::Empty,
-                    1 => DockItem::Panel(kept_items.remove(0)),
-                    _ => DockItem::Tiles {
-                        items: kept_items,
-                        metas: kept_metas,
-                    },
-                };
-                (item, removed)
+                (Self::from_kept_tiles(kept_items, kept_metas), removed)
             }
             DockItem::Split {
                 horizontal,
@@ -711,17 +681,72 @@ impl DockItem {
                         kept_sizes.push(sizes.get(ix).copied().unwrap_or(None));
                     }
                 }
-                let item = match kept_items.len() {
-                    0 => DockItem::Empty,
-                    1 => kept_items.remove(0),
-                    _ => DockItem::Split {
-                        horizontal,
-                        items: kept_items,
-                        sizes: kept_sizes,
-                    },
-                };
-                (item, removed)
+                (
+                    Self::from_kept_split(horizontal, kept_items, kept_sizes),
+                    removed,
+                )
             }
+        }
+    }
+
+    /// Rebuild a tab strip from the panels that survived a removal.
+    ///
+    /// Args:
+    ///     kept: Surviving panels in their original order.
+    ///     active_ix: The strip's active index before the removal.
+    ///
+    /// Returns:
+    ///     `Empty` for no survivor, the bare `Panel` for one, otherwise `Tabs` with the active
+    ///     index clamped to the last survivor.
+    fn from_kept_tabs(mut kept: Vec<Rc<dyn PanelView>>, active_ix: usize) -> Self {
+        match kept.len() {
+            0 => DockItem::Empty,
+            1 => DockItem::Panel(kept.remove(0)),
+            len => DockItem::Tabs {
+                items: kept,
+                active_ix: active_ix.min(len.saturating_sub(1)),
+            },
+        }
+    }
+
+    /// Rebuild a tile set from the panels that survived a removal.
+    ///
+    /// Args:
+    ///     items: Surviving panels in their original order.
+    ///     metas: Each survivor's tile geometry, index-aligned with `items`.
+    ///
+    /// Returns:
+    ///     `Empty` for no survivor, the bare `Panel` for one, otherwise `Tiles`.
+    fn from_kept_tiles(mut items: Vec<Rc<dyn PanelView>>, metas: Vec<TileMeta>) -> Self {
+        match items.len() {
+            0 => DockItem::Empty,
+            1 => DockItem::Panel(items.remove(0)),
+            _ => DockItem::Tiles { items, metas },
+        }
+    }
+
+    /// Rebuild a split from the non-empty children that survived a removal.
+    ///
+    /// Args:
+    ///     horizontal: The split's original orientation.
+    ///     items: Surviving non-empty children in their original order.
+    ///     sizes: Each survivor's stored size, index-aligned with `items`.
+    ///
+    /// Returns:
+    ///     `Empty` for no survivor, the lone child itself for one, otherwise `Split`.
+    fn from_kept_split(
+        horizontal: bool,
+        mut items: Vec<DockItem>,
+        sizes: Vec<Option<f32>>,
+    ) -> Self {
+        match items.len() {
+            0 => DockItem::Empty,
+            1 => items.remove(0),
+            _ => DockItem::Split {
+                horizontal,
+                items,
+                sizes,
+            },
         }
     }
 
