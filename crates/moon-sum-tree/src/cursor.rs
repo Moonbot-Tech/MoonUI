@@ -468,7 +468,9 @@ where
             "cannot seek backward",
         );
 
-        if !self.did_seek {
+        // A `prev` past the first item empties the stack without setting `at_end`: the cursor
+        // then sits in front of the first item, so descend from the root as `search_forward` does.
+        if !self.did_seek || (self.stack.is_empty() && !self.at_end) {
             self.did_seek = true;
             self.stack
                 .push(StackEntry {
