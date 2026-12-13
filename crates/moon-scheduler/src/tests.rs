@@ -973,6 +973,25 @@ fn test_spawn_dedicated_detached_child_runs_after_root_completes() {
     );
 }
 
+/// `Priority::RealtimeAudio` is documented as "spin it off on a separate
+/// thread dedicated just to that task", and the platform dispatchers panic if
+/// such a runnable reaches `dispatch`. `spawn_with_priority` must therefore run
+/// it on its own thread, not on the scheduler's queue (where it also gets zero
+/// selection weight and starves behind every other runnable task).
+#[test]
+fn test_spawn_with_realtime_priority_runs_on_dedicated_thread() {
+    TestScheduler::once(async |scheduler| {
+        scheduler.allow_parking();
+        let scheduler_thread = std::thread::current().id();
+        let task = scheduler
+            .background()
+            .spawn_with_priority(Priority::RealtimeAudio, async {
+                std::thread::current().id()
+            });
+        assert_ne!(task.await, scheduler_thread);
+    });
+}
+
 // The production smoke test for `spawn_dedicated` lives in the `gpui` crate
 // alongside `PlatformScheduler`, which is the real production implementation
 // of the `Scheduler` trait. See `crates/gpui/src/platform_scheduler.rs`.

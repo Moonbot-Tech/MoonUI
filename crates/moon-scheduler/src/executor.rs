@@ -200,6 +200,17 @@ impl BackgroundExecutor {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        // Realtime runnables never go through the scheduler's queue on native
+        // targets: the platform dispatchers panic on them and the test queue
+        // gives them zero weight. On Web, `spawn_realtime` runs its blocking
+        // receive loop on the browser main thread, so a pending future there
+        // would stall the event loop; Web keeps the queue path, where the
+        // dispatcher polls each realtime runnable as its own microtask.
+        #[cfg(not(target_family = "wasm"))]
+        if priority == Priority::RealtimeAudio {
+            return self.spawn_realtime(future);
+        }
+
         let scheduler = Arc::downgrade(&self.scheduler);
         let location = Location::caller();
         let (runnable, task) = async_task::Builder::new()
