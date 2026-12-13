@@ -315,6 +315,46 @@
       "reason": "Toggles dropped the Xs tier added in #73: its 20x12 track with an 8px thumb was drawn against the 28x16/36x20 scale that the reviewed toggle design replaced, and no Xs was drawn for the new sizes or for the slim variant. SUPPORTED_TIERS is [Sm, Md] again and an Xs request snaps up to Sm, as it did before #73.",
       "file": "crates/moon-ui-components/src/moon/toggle.rs",
       "signature": "pub const SUPPORTED_TIERS: [MoonSize; 3] = [MoonSize::Xs, MoonSize::Sm, MoonSize::Md];"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
+      "signature": "pub fn date(&self) -> Option<NaiveDate>"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
+      "signature": "pub fn set_time(&mut self, time: NaiveTime, cx: &mut Context<Self>)"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
+      "signature": "pub fn set_value( &mut self, value: Option<NaiveDateTime>, window: &mut Window, cx: &mut Context<Self>, )"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
+      "signature": "pub fn time(&self) -> NaiveTime"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
+      "signature": "pub fn value(&self) -> Option<NaiveDateTime>"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/time_picker.rs",
+      "signature": "pub fn default_value(mut self, time: NaiveTime) -> Self"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/time_picker.rs",
+      "signature": "pub fn set_value(&mut self, time: NaiveTime, cx: &mut Context<Self>)"
+    },
+    {
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543): the picker's date and time values are jiff civil types (civil::Date, civil::Time, civil::DateTime) instead of chrono's NaiveDate, NaiveTime and NaiveDateTime. Same values and behavior; callers convert at their boundary.",
+      "file": "crates/moon-ui-components/src/moon/time_picker.rs",
+      "signature": "pub fn value(&self) -> NaiveTime"
     }
   ]
 }

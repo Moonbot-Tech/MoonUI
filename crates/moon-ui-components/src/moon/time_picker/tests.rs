@@ -1,7 +1,7 @@
 //! Regression coverage for the standalone time picker.
 
-use chrono::{NaiveTime, Timelike};
 use gpui::{App, AppContext as _, Context, Empty, IntoElement, Render, TestAppContext, Window};
+use jiff::civil;
 
 use super::{MoonTimePickerState, format_hh_mm, normalized_minute_step};
 use crate::moon::time_wheel::MoonWheelMove;
@@ -16,8 +16,8 @@ impl Render for TimePickerTestHarness {
 }
 
 /// Build a time without going through the drums.
-fn at(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0).expect("valid test time")
+fn at(hour: i8, minute: i8) -> civil::Time {
+    civil::Time::new(hour, minute, 0, 0).expect("valid test time")
 }
 
 /// Catches dropping the zero padding or the 24-hour format in `time_picker.rs:format_hh_mm`, which

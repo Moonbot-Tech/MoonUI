@@ -1,25 +1,22 @@
-use chrono::NaiveDate;
+use jiff::civil;
 
 use super::Date;
 
 #[test]
 fn test_date_to_string() {
-    let date = Date::Single(Some(NaiveDate::from_ymd_opt(2024, 8, 3).unwrap()));
+    let date = Date::Single(Some(civil::date(2024, 8, 3)));
     assert_eq!(date.to_string(), "2024-08-03");
 
     let date = Date::Single(None);
     assert_eq!(date.to_string(), "nil");
 
-    let date = Date::Range(
-        Some(NaiveDate::from_ymd_opt(2024, 8, 3).unwrap()),
-        Some(NaiveDate::from_ymd_opt(2024, 8, 5).unwrap()),
-    );
+    let date = Date::Range(Some(civil::date(2024, 8, 3)), Some(civil::date(2024, 8, 5)));
     assert_eq!(date.to_string(), "2024-08-03 - 2024-08-05");
 
-    let date = Date::Range(Some(NaiveDate::from_ymd_opt(2024, 8, 3).unwrap()), None);
+    let date = Date::Range(Some(civil::date(2024, 8, 3)), None);
     assert_eq!(date.to_string(), "2024-08-03 - nil");
 
-    let date = Date::Range(None, Some(NaiveDate::from_ymd_opt(2024, 8, 5).unwrap()));
+    let date = Date::Range(None, Some(civil::date(2024, 8, 5)));
     assert_eq!(date.to_string(), "nil - 2024-08-05");
 
     let date = Date::Range(None, None);
@@ -49,7 +46,7 @@ fn sixth_week_dates_remain_selectable_beside_next_month(cx: &mut gpui::TestAppCo
         let window = cx.add_window(|window, cx| {
             let state = cx.new(|cx| CalendarState::new(window, cx));
             state.update(cx, |state, cx| {
-                state.set_date(NaiveDate::from_ymd_opt(2026, 8, 1).unwrap(), window, cx)
+                state.set_date(civil::date(2026, 8, 1), window, cx)
             });
             MonthGridHarness(state)
         });

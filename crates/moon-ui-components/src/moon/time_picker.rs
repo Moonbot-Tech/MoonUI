@@ -8,8 +8,8 @@
 //! The value always exists — a time picker with nothing selected has no useful meaning — and
 //! reads back as `hh:mm` through [`MoonTimePickerState::text`].
 
-use chrono::{NaiveTime, Timelike};
 use gpui::*;
+use jiff::civil;
 
 use crate::{IconName, Size};
 
@@ -34,8 +34,8 @@ const TIME_POPUP_CONTENT_WIDTH: f32 = 150.0;
 ///
 /// Returns:
 ///     Zero-padded 24-hour text.
-pub(crate) fn format_hh_mm(time: NaiveTime) -> SharedString {
-    SharedString::from(time.format(TIME_FORMAT).to_string())
+pub(crate) fn format_hh_mm(time: civil::Time) -> SharedString {
+    SharedString::from(time.strftime(TIME_FORMAT).to_string())
 }
 
 /// Clamp a caller's minute step into a step that can actually move the drum.
@@ -52,13 +52,13 @@ pub(crate) fn normalized_minute_step(step: u32) -> u32 {
 /// Events emitted by [`MoonTimePickerState`].
 pub enum MoonTimePickerEvent {
     /// The picked time changed.
-    Change(NaiveTime),
+    Change(civil::Time),
 }
 
 /// State of a [`MoonTimePicker`].
 pub struct MoonTimePickerState {
     focus_handle: FocusHandle,
-    time: NaiveTime,
+    time: civil::Time,
     open: bool,
     minute_step: u32,
     hour_carry: f32,
@@ -91,7 +91,7 @@ impl MoonTimePickerState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
-            time: NaiveTime::MIN,
+            time: civil::Time::midnight(),
             open: false,
             minute_step: 1,
             hour_carry: 0.0,
@@ -109,13 +109,13 @@ impl MoonTimePickerState {
     }
 
     /// Start at a given time instead of midnight.
-    pub fn default_value(mut self, time: NaiveTime) -> Self {
+    pub fn default_value(mut self, time: civil::Time) -> Self {
         self.time = time;
         self
     }
 
     /// The picked time.
-    pub fn value(&self) -> NaiveTime {
+    pub fn value(&self) -> civil::Time {
         self.time
     }
 
@@ -134,7 +134,7 @@ impl MoonTimePickerState {
     /// Args:
     ///     time: New time; seconds are preserved as given.
     ///     cx: Context used to emit [`MoonTimePickerEvent::Change`].
-    pub fn set_value(&mut self, time: NaiveTime, cx: &mut Context<Self>) {
+    pub fn set_value(&mut self, time: civil::Time, cx: &mut Context<Self>) {
         self.time = time;
         self.emit_change(cx);
     }
@@ -173,7 +173,10 @@ impl MoonTimePickerState {
 
     /// Walk the hour drum by whole rows, wrapping at midnight.
     pub(crate) fn step_hours(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let hour = wrap_value(self.time.hour() as i64 + steps as i64, HOURS_PER_DAY);
+        let hour = wrap_value(
+            i64::from(self.time.hour()) + i64::from(steps),
+            HOURS_PER_DAY,
+        );
         self.set_hour(hour, cx);
     }
 
@@ -181,7 +184,7 @@ impl MoonTimePickerState {
     pub(crate) fn step_minutes(&mut self, steps: i32, cx: &mut Context<Self>) {
         let step = normalized_minute_step(self.minute_step) as i64;
         let minute = wrap_value(
-            self.time.minute() as i64 + steps as i64 * step,
+            i64::from(self.time.minute()) + i64::from(steps) * step,
             MINUTES_PER_HOUR,
         );
         self.set_minute(minute, cx);
@@ -189,7 +192,9 @@ impl MoonTimePickerState {
 
     /// Select an hour directly.
     pub(crate) fn set_hour(&mut self, hour: u32, cx: &mut Context<Self>) {
-        let Some(time) = self.time.with_hour(hour.min(HOURS_PER_DAY - 1)) else {
+        // Clamped to 0..=23 first, so the narrowing cast is exact.
+        let hour = hour.min(HOURS_PER_DAY - 1) as i8;
+        let Ok(time) = self.time.with().hour(hour).build() else {
             return;
         };
         self.time = time;
@@ -198,7 +203,9 @@ impl MoonTimePickerState {
 
     /// Select a minute directly.
     pub(crate) fn set_minute(&mut self, minute: u32, cx: &mut Context<Self>) {
-        let Some(time) = self.time.with_minute(minute.min(MINUTES_PER_HOUR - 1)) else {
+        // Clamped to 0..=59 first, so the narrowing cast is exact.
+        let minute = minute.min(MINUTES_PER_HOUR - 1) as i8;
+        let Ok(time) = self.time.with().minute(minute).build() else {
             return;
         };
         self.time = time;
@@ -279,8 +286,9 @@ impl RenderOnce for MoonTimePicker {
 
         let state = self.state.read(cx);
         let open = state.open;
-        let hour = state.time.hour();
-        let minute = state.time.minute();
+        // A civil time's hour and minute are never negative, so widening to `u32` is exact.
+        let hour = state.time.hour() as u32;
+        let minute = state.time.minute() as u32;
         let minute_step = state.resolved_minute_step();
         let label = format_hh_mm(state.time);
         let focused = state.focus_handle.contains_focused(window, cx);

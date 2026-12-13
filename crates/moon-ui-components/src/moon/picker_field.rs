@@ -1,7 +1,7 @@
 //! The trigger field shared by every Moon picker.
 //!
-//! [`MoonDatePicker`](super::MoonDatePicker) is a Mirror of the Longbridge date picker, so its
-//! trigger is drawn by donor code in `time/date_picker.rs`. Any Moon picker that stands next to it
+//! [`MoonDatePicker`](super::MoonDatePicker) is a tracked fork of the Longbridge date picker, so
+//! its trigger is drawn by donor code in `time/date_picker.rs`. Any Moon picker that stands next to it
 //! in a form — the date+time picker, the time picker — must not invent its own field, or the row
 //! ends up with two backgrounds, two borders and two heights. This module draws exactly the donor
 //! chain, so the fields are the same control with a different payload.

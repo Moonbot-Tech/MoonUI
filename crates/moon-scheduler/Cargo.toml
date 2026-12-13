@@ -17,7 +17,7 @@ test-support = []
 [dependencies]
 async-task = { version = "4.7" }
 backtrace = { version = "0.3" }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2.28", default-features = false, features = ["std"] }
 flume = "0.11"
 futures = { version = "0.3.32" }
 parking_lot = { version = "0.12.1" }

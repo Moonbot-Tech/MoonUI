@@ -1,7 +1,7 @@
 //! Regression coverage for picking a day and a clock time in one control.
 
-use chrono::{NaiveDate, NaiveTime, Timelike};
 use gpui::{App, AppContext as _, Context, Empty, IntoElement, Render, TestAppContext, Window};
+use jiff::civil;
 
 use super::{MoonDateTimePickerState, compose, format_value};
 use crate::moon::time_wheel::MoonWheelMove;
@@ -16,13 +16,13 @@ impl Render for DateTimePickerTestHarness {
 }
 
 /// Build a day without going through the calendar UI.
-fn day(year: i32, month: u32, date: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, date).expect("valid test date")
+fn day(year: i16, month: i8, date: i8) -> civil::Date {
+    civil::Date::new(year, month, date).expect("valid test date")
 }
 
 /// Build a clock time without going through the drums.
-fn at(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0).expect("valid test time")
+fn at(hour: i8, minute: i8) -> civil::Time {
+    civil::Time::new(hour, minute, 0, 0).expect("valid test time")
 }
 
 /// Catches defaulting the day in `date_time_picker.rs:compose`, which would report "today at
@@ -32,7 +32,7 @@ fn a_value_needs_a_day_not_only_a_time() {
     assert_eq!(compose(None, at(9, 30)), None);
     assert_eq!(
         compose(Some(day(2026, 8, 4)), at(9, 30)),
-        Some(day(2026, 8, 4).and_time(at(9, 30)))
+        Some(day(2026, 8, 4).to_datetime(at(9, 30)))
     );
 }
 
@@ -69,7 +69,7 @@ fn picking_a_day_keeps_the_popup_open_for_the_time_drums(cx: &mut TestAppContext
         assert_eq!(state.date(), Some(day(2026, 8, 4)));
         assert_eq!(
             state.value(),
-            Some(day(2026, 8, 4).and_time(NaiveTime::MIN))
+            Some(day(2026, 8, 4).to_datetime(civil::Time::midnight()))
         );
     })
     .expect("test window is open");
@@ -93,7 +93,7 @@ fn spinning_the_time_keeps_the_day(cx: &mut TestAppContext) {
         assert_eq!(state.date(), Some(day(2026, 8, 4)));
         assert_eq!(state.time().hour(), 9);
         assert_eq!(state.time().minute(), 30);
-        assert_eq!(state.value(), Some(day(2026, 8, 4).and_time(at(9, 30))));
+        assert_eq!(state.value(), Some(day(2026, 8, 4).to_datetime(at(9, 30))));
     })
     .expect("test window is open");
 }
@@ -108,7 +108,7 @@ fn the_drums_wrap_without_disturbing_the_day(cx: &mut TestAppContext) {
         let state = cx.new(|cx| MoonDateTimePickerState::new(window, cx));
 
         state.update(cx, |this, cx| {
-            this.set_value(Some(day(2026, 8, 4).and_time(at(0, 59))), window, cx);
+            this.set_value(Some(day(2026, 8, 4).to_datetime(at(0, 59))), window, cx);
             this.step_hours(-1, cx);
             this.step_minutes(1, cx);
         });
@@ -133,13 +133,13 @@ fn clearing_resets_both_halves_of_the_value(cx: &mut TestAppContext) {
         let state = cx.new(|cx| MoonDateTimePickerState::new(window, cx));
 
         state.update(cx, |this, cx| {
-            this.set_value(Some(day(2026, 8, 4).and_time(at(9, 30))), window, cx);
+            this.set_value(Some(day(2026, 8, 4).to_datetime(at(9, 30))), window, cx);
             this.clear(window, cx);
         });
 
         let state = state.read(cx);
         assert_eq!(state.date(), None);
-        assert_eq!(state.time(), NaiveTime::MIN);
+        assert_eq!(state.time(), civil::Time::midnight());
         assert_eq!(state.value(), None);
     })
     .expect("test window is open");
@@ -160,7 +160,7 @@ fn the_wheel_walks_each_drum_by_whole_rows(cx: &mut TestAppContext) {
         let state = cx.new(|cx| MoonDateTimePickerState::new(window, cx));
 
         state.update(cx, |this, cx| {
-            this.set_value(Some(day(2026, 8, 4).and_time(at(10, 0))), window, cx);
+            this.set_value(Some(day(2026, 8, 4).to_datetime(at(10, 0))), window, cx);
             this.wheel_hours(MoonWheelMove::Notches(1), cx);
             this.wheel_minutes(MoonWheelMove::Notches(-1), cx);
             this.wheel_minutes(MoonWheelMove::Notches(0), cx);

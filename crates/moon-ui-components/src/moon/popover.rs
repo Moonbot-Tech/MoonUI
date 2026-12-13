@@ -101,7 +101,7 @@ pub enum MoonPopoverChrome {
     /// The chrome the Longbridge pickers draw: the theme `popover` surface, `p_3` padding, the
     /// doubled radius and a soft shadow.
     ///
-    /// Use it for a popup that opens next to a Mirror picker's popup — a date picker and a
+    /// Use it for a popup that opens next to a donor picker's popup — a date picker and a
     /// date+time picker in the same form must not show two different popup backgrounds.
     Picker,
 }
