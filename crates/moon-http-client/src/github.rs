@@ -85,16 +85,20 @@ pub async fn get_release_by_tag_name(
 
 /// Sends a GET request for the GitHub API `url` and returns the response body.
 ///
-/// The request follows every redirect and, when the `GITHUB_TOKEN` environment variable is set,
-/// carries it as a bearer token. Errors when the request cannot be built, sent or read, and when
-/// GitHub answers with a 4xx status, quoting the body in the error; a response with any other
-/// status returns its body for the caller to deserialize.
+/// The request follows every redirect and, when the `GITHUB_TOKEN` environment variable is set
+/// and not empty, carries it as a bearer token; an empty variable counts as unset. Errors when the
+/// request cannot be built, sent or read, and when GitHub answers with a 4xx status, quoting the
+/// body in the error; a response with any other status returns its body for the caller to
+/// deserialize.
 async fn fetch_github_api_body(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
     let request = Request::get(url)
         .follow_redirects(crate::RedirectPolicy::FollowAll)
-        .when_some(std::env::var("GITHUB_TOKEN").ok(), |builder, token| {
-            builder.header("Authorization", format!("Bearer {}", token))
-        })
+        .when_some(
+            std::env::var("GITHUB_TOKEN")
+                .ok()
+                .filter(|token| !token.is_empty()),
+            |builder, token| builder.header("Authorization", format!("Bearer {}", token)),
+        )
         .body(Default::default())?;
 
     let mut response = http
