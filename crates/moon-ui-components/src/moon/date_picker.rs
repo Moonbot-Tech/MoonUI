@@ -1,8 +1,9 @@
 //! Moon-facing date and calendar exports.
 //!
-//! Date picking is a Mirror component: Longbridge owns the state machine,
-//! keyboard handling, range mode, disabled matcher and presets. MoonUI owns the
-//! public path and the synchronized Moon theme.
+//! Date picking is a tracked fork of the Longbridge component: Longbridge owns the
+//! state machine, keyboard handling, range mode, disabled matcher and presets. MoonUI
+//! owns the public path and the synchronized Moon theme, and speaks jiff civil dates
+//! where the donor speaks chrono.
 
 pub use crate::time::calendar::{
     Calendar as MoonCalendar, CalendarEvent as MoonCalendarEvent,

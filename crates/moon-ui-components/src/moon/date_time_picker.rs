@@ -1,7 +1,7 @@
 //! Moon date **and** time picking inside a single control.
 //!
-//! [`MoonDatePicker`](super::MoonDatePicker) is a Mirror of the Longbridge date picker: it owns
-//! date-only selection and must keep zero donor drift. This module adds the Moon-owned variant
+//! [`MoonDatePicker`](super::MoonDatePicker) is a tracked fork of the Longbridge date picker: it owns
+//! date-only selection and keeps donor behavior. This module adds the Moon-owned variant
 //! that keeps **one** field and **one** popup while letting the user pick the clock time right
 //! under the calendar, so an application never has to place a second, standalone time control
 //! beside the date field.
@@ -14,8 +14,8 @@
 //! time is set too — and closes on an outside click, on the field, or through
 //! [`MoonDateTimePickerState::set_open`].
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use gpui::*;
+use jiff::civil;
 
 use crate::{IconName, Size};
 
@@ -47,8 +47,8 @@ const DEFAULT_TIME_FORMAT: &str = "%H:%M";
 ///
 /// Returns:
 ///     The combined timestamp, or `None` while no day is selected.
-pub(crate) fn compose(date: Option<NaiveDate>, time: NaiveTime) -> Option<NaiveDateTime> {
-    date.map(|date| date.and_time(time))
+pub(crate) fn compose(date: Option<civil::Date>, time: civil::Time) -> Option<civil::DateTime> {
+    date.map(|date| date.to_datetime(time))
 }
 
 /// Render the field label for a picked value.
@@ -59,22 +59,22 @@ pub(crate) fn compose(date: Option<NaiveDate>, time: NaiveTime) -> Option<NaiveD
 /// Args:
 ///     date: Selected day, or `None` while the calendar has no selection.
 ///     time: Selected clock time.
-///     date_format: `chrono` format for the date half.
-///     time_format: `chrono` format for the time half.
+///     date_format: jiff `strftime` format for the date half.
+///     time_format: jiff `strftime` format for the time half.
 ///
 /// Returns:
 ///     The formatted label, or `None` while no day is selected.
 pub(crate) fn format_value(
-    date: Option<NaiveDate>,
-    time: NaiveTime,
+    date: Option<civil::Date>,
+    time: civil::Time,
     date_format: &str,
     time_format: &str,
 ) -> Option<SharedString> {
     date.map(|date| {
         SharedString::from(format!(
             "{} {}",
-            date.format(date_format),
-            time.format(time_format)
+            date.strftime(date_format),
+            time.strftime(time_format)
         ))
     })
 }
@@ -85,7 +85,7 @@ pub enum MoonDateTimePickerEvent {
     ///
     /// Carries `None` while the calendar has no day selected — a time-only change still emits, so
     /// a consumer that mirrors the state never drifts out of sync with the popup.
-    Change(Option<NaiveDateTime>),
+    Change(Option<civil::DateTime>),
 }
 
 /// State of a [`MoonDateTimePicker`].
@@ -95,8 +95,8 @@ pub enum MoonDateTimePickerEvent {
 pub struct MoonDateTimePickerState {
     focus_handle: FocusHandle,
     calendar: Entity<CalendarState>,
-    date: Option<NaiveDate>,
-    time: NaiveTime,
+    date: Option<civil::Date>,
+    time: civil::Time,
     open: bool,
     date_format: SharedString,
     time_format: SharedString,
@@ -149,7 +149,7 @@ impl MoonDateTimePickerState {
             focus_handle: cx.focus_handle(),
             calendar,
             date: None,
-            time: NaiveTime::MIN,
+            time: civil::Time::midnight(),
             open: false,
             date_format: DEFAULT_DATE_FORMAT.into(),
             time_format: DEFAULT_TIME_FORMAT.into(),
@@ -160,13 +160,13 @@ impl MoonDateTimePickerState {
         }
     }
 
-    /// Set the `chrono` format of the date half of the field label, default `"%Y/%m/%d"`.
+    /// Set the jiff `strftime` format of the date half of the field label, default `"%Y/%m/%d"`.
     pub fn date_format(mut self, format: impl Into<SharedString>) -> Self {
         self.date_format = format.into();
         self
     }
 
-    /// Set the `chrono` format of the time half of the field label, default `"%H:%M"`.
+    /// Set the jiff `strftime` format of the time half of the field label, default `"%H:%M"`.
     pub fn time_format(mut self, format: impl Into<SharedString>) -> Self {
         self.time_format = format.into();
         self
@@ -182,17 +182,17 @@ impl MoonDateTimePickerState {
     }
 
     /// The combined value, or `None` while no day is selected.
-    pub fn value(&self) -> Option<NaiveDateTime> {
+    pub fn value(&self) -> Option<civil::DateTime> {
         compose(self.date, self.time)
     }
 
     /// The selected day, or `None` while the calendar has no selection.
-    pub fn date(&self) -> Option<NaiveDate> {
+    pub fn date(&self) -> Option<civil::Date> {
         self.date
     }
 
     /// The selected clock time, which always has a value.
-    pub fn time(&self) -> NaiveTime {
+    pub fn time(&self) -> civil::Time {
         self.time
     }
 
@@ -209,12 +209,12 @@ impl MoonDateTimePickerState {
     ///     cx: Context used to emit [`MoonDateTimePickerEvent::Change`].
     pub fn set_value(
         &mut self,
-        value: Option<NaiveDateTime>,
+        value: Option<civil::DateTime>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.date = value.map(|value| value.date());
-        self.time = value.map(|value| value.time()).unwrap_or(NaiveTime::MIN);
+        self.time = value.map_or(civil::Time::midnight(), |value| value.time());
         self.sync_calendar(window, cx);
         self.emit_change(cx);
     }
@@ -224,7 +224,7 @@ impl MoonDateTimePickerState {
     /// Args:
     ///     time: New clock time.
     ///     cx: Context used to emit [`MoonDateTimePickerEvent::Change`].
-    pub fn set_time(&mut self, time: NaiveTime, cx: &mut Context<Self>) {
+    pub fn set_time(&mut self, time: civil::Time, cx: &mut Context<Self>) {
         self.time = time;
         self.emit_change(cx);
     }
@@ -256,7 +256,7 @@ impl MoonDateTimePickerState {
     }
 
     /// Apply a day picked in the calendar, keeping the popup open for the time drums.
-    fn select_day(&mut self, day: NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_day(&mut self, day: civil::Date, window: &mut Window, cx: &mut Context<Self>) {
         self.date = Some(day);
         self.sync_calendar(window, cx);
         self.emit_change(cx);
@@ -283,7 +283,10 @@ impl MoonDateTimePickerState {
 
     /// Walk the hour drum by whole rows, wrapping at midnight.
     pub(crate) fn step_hours(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let hour = wrap_value(self.time.hour() as i64 + steps as i64, HOURS_PER_DAY);
+        let hour = wrap_value(
+            i64::from(self.time.hour()) + i64::from(steps),
+            HOURS_PER_DAY,
+        );
         self.set_hour(hour, cx);
     }
 
@@ -291,7 +294,7 @@ impl MoonDateTimePickerState {
     pub(crate) fn step_minutes(&mut self, steps: i32, cx: &mut Context<Self>) {
         let step = self.resolved_minute_step() as i64;
         let minute = wrap_value(
-            self.time.minute() as i64 + steps as i64 * step,
+            i64::from(self.time.minute()) + i64::from(steps) * step,
             MINUTES_PER_HOUR,
         );
         self.set_minute(minute, cx);
@@ -299,7 +302,9 @@ impl MoonDateTimePickerState {
 
     /// Select an hour directly.
     pub(crate) fn set_hour(&mut self, hour: u32, cx: &mut Context<Self>) {
-        let Some(time) = self.time.with_hour(hour.min(HOURS_PER_DAY - 1)) else {
+        // Clamped to 0..=23 first, so the narrowing cast is exact.
+        let hour = hour.min(HOURS_PER_DAY - 1) as i8;
+        let Ok(time) = self.time.with().hour(hour).build() else {
             return;
         };
         self.time = time;
@@ -308,7 +313,9 @@ impl MoonDateTimePickerState {
 
     /// Select a minute directly.
     pub(crate) fn set_minute(&mut self, minute: u32, cx: &mut Context<Self>) {
-        let Some(time) = self.time.with_minute(minute.min(MINUTES_PER_HOUR - 1)) else {
+        // Clamped to 0..=59 first, so the narrowing cast is exact.
+        let minute = minute.min(MINUTES_PER_HOUR - 1) as i8;
+        let Ok(time) = self.time.with().minute(minute).build() else {
             return;
         };
         self.time = time;
@@ -431,8 +438,9 @@ impl RenderOnce for MoonDateTimePicker {
         let state = self.state.read(cx);
         let calendar = state.calendar.clone();
         let open = state.open;
-        let hour = state.time.hour();
-        let minute = state.time.minute();
+        // A civil time's hour and minute are never negative, so widening to `u32` is exact.
+        let hour = state.time.hour() as u32;
+        let minute = state.time.minute() as u32;
         let minute_step = state.resolved_minute_step();
         let focused = state.focus_handle.contains_focused(window, cx);
         let label = format_value(
@@ -529,7 +537,7 @@ impl RenderOnce for MoonDateTimePicker {
 
         MoonPopover::new(self.id.clone())
             .placement(MoonPopoverPlacement::BottomStart)
-            // Same popup surface as the Mirror date picker standing next to it.
+            // Same popup surface as the donor date picker standing next to it.
             .chrome(MoonPopoverChrome::Picker)
             .fit_content()
             .disabled(disabled)

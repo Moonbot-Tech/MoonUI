@@ -1107,7 +1107,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
-      "signature": "pub fn date(&self) -> Option<NaiveDate>"
+      "signature": "pub fn date(&self) -> Option<civil::Date>"
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
@@ -1151,11 +1151,11 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
-      "signature": "pub fn set_time(&mut self, time: NaiveTime, cx: &mut Context<Self>)"
+      "signature": "pub fn set_time(&mut self, time: civil::Time, cx: &mut Context<Self>)"
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
-      "signature": "pub fn set_value( &mut self, value: Option<NaiveDateTime>, window: &mut Window, cx: &mut Context<Self>, )"
+      "signature": "pub fn set_value( &mut self, value: Option<civil::DateTime>, window: &mut Window, cx: &mut Context<Self>, )"
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
@@ -1163,7 +1163,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
-      "signature": "pub fn time(&self) -> NaiveTime"
+      "signature": "pub fn time(&self) -> civil::Time"
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
@@ -1171,7 +1171,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
-      "signature": "pub fn value(&self) -> Option<NaiveDateTime>"
+      "signature": "pub fn value(&self) -> Option<civil::DateTime>"
     },
     {
       "file": "crates/moon-ui-components/src/moon/date_time_picker.rs",
@@ -5071,7 +5071,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",
-      "signature": "pub fn default_value(mut self, time: NaiveTime) -> Self"
+      "signature": "pub fn default_value(mut self, time: civil::Time) -> Self"
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",
@@ -5103,7 +5103,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",
-      "signature": "pub fn set_value(&mut self, time: NaiveTime, cx: &mut Context<Self>)"
+      "signature": "pub fn set_value(&mut self, time: civil::Time, cx: &mut Context<Self>)"
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",
@@ -5115,7 +5115,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",
-      "signature": "pub fn value(&self) -> NaiveTime"
+      "signature": "pub fn value(&self) -> civil::Time"
     },
     {
       "file": "crates/moon-ui-components/src/moon/time_picker.rs",

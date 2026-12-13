@@ -181,18 +181,19 @@
       "theme_source": "MoonTheme bridge through MoonCalendar facade",
       "public_path": "moon_ui::MoonCalendar",
       "upstream_ref": "Longbridge::time::calendar@cda0fc7fd4e4809dd2a8bae0337ac43b49e9f675",
-      "fork_reason": "Reviewed calendar correctness fork: complete five/six-week month grids preserve every selectable date and month boundaries in multi-month views",
+      "fork_reason": "Reviewed calendar correctness fork: complete five/six-week month grids preserve every selectable date and month boundaries in multi-month views; dates are jiff civil dates instead of the donor's unmaintained chrono",
       "donor_drift_budget": 1,
       "contracts": ["gallery.visual_coverage"]
     },
     {
       "concept": "date_picker",
-      "class": "Mirror",
+      "class": "TrackedFork",
       "behavior_source": "Longbridge DatePicker",
       "theme_source": "MoonTheme bridge through MoonDatePicker facade",
       "public_path": "moon_ui::MoonDatePicker",
       "upstream_ref": "Longbridge::time::date_picker@cda0fc7fd4e4809dd2a8bae0337ac43b49e9f675",
-      "fork_reason": null,
+      "fork_reason": "Dates are jiff civil dates instead of the donor's unmaintained chrono (RUSTSEC-2026-0543); behavior unchanged",
+      "donor_drift_budget": 1,
       "contracts": ["gallery.visual_coverage"]
     },
     {
@@ -202,7 +203,7 @@
       "theme_source": "MoonTheme tokens",
       "public_path": "moon_ui::MoonDateTimePicker",
       "upstream_ref": null,
-      "fork_reason": "Longbridge has no time selection, and the Mirror date picker must keep zero donor drift",
+      "fork_reason": "Longbridge has no time selection, and the donor date picker stays date-only",
       "contracts": ["date_time_picker.time_behavior", "gallery.visual_coverage"]
     },
     {

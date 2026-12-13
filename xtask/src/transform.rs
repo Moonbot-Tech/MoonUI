@@ -316,7 +316,7 @@ fn write_metadata(output_dir: &Path, zed_tag: &str, zed_dir: &Path) -> Result<()
     let metadata = serde_json::json!({
         "zed_tag": zed_tag,
         "zed_commit": sha,
-        "transformed_at": chrono::Utc::now().to_rfc3339(),
+        "transformed_at": jiff::Timestamp::now().to_string(),
         "crates": CRATE_PUBLISH_ORDER,
     });
 

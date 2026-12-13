@@ -2,6 +2,12 @@
   "version": 1,
   "migrations": [
     {
+      "concept": "date_picker",
+      "from": "Mirror",
+      "to": "TrackedFork",
+      "reason": "MoonUI moved off chrono (unmaintained, RUSTSEC-2026-0543) to jiff, so the date picker's preset and range types are jiff civil dates while the frozen Longbridge donor still uses chrono. That type swap is the only donor drift; the state machine, keyboard handling, range mode, matcher and presets stay Longbridge-owned."
+    },
+    {
       "concept": "calendar",
       "from": "Mirror",
       "to": "TrackedFork",
