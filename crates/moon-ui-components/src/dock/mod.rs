@@ -981,7 +981,6 @@ impl DockArea {
     }
 
     /// Subscribe event on the panels
-    #[allow(clippy::only_used_in_recursion)]
     fn subscribe_item(&mut self, item: &DockItem, window: &mut Window, cx: &mut Context<Self>) {
         match item {
             DockItem::Split { items, view, .. } => {
