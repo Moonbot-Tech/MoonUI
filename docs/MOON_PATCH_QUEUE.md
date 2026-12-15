@@ -156,6 +156,12 @@ switches them to version dependencies for publish-style output.
      without the explicit-id branch, the inline
      `preferred_present_mode … unwrap_or(Fifo)` and the
      `Some(surface_config.present_mode)` in `recover`; keep all three.
+   - Wall clock on `jiff`, not `chrono` (unmaintained, RUSTSEC-2026-0543):
+     `Clock::utc_now` in `moon-scheduler/src/clock.rs` returns
+     `jiff::Timestamp`, and `TestClock` and `PlatformClock`
+     (`moon-gpui/src/platform_scheduler.rs`) follow it; no workspace crate
+     depends on `chrono`. A re-sync restores `DateTime<Utc>` in both files and
+     the `chrono` dependency in both crates' `Cargo.toml`; keep `jiff`.
 
 2. Zed bugfix candidates kept separate from `gpu_canvas` when possible:
    - Windows DPI/restore-bounds behavior
