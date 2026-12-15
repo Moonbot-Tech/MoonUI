@@ -240,21 +240,7 @@ impl MoonMenuItem {
     ///     A default actionable menu row.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self {
-            key: label.clone(),
-            label,
-            kind: MoonMenuItemKind::Item,
-            right_label: None,
-            tone: MoonTone::Default,
-            selected: false,
-            checked: false,
-            emphasized: false,
-            disabled: false,
-            actionable: true,
-            submenu: MoonMenuLevel::empty(),
-            on_click: None,
-            closes_menu: None,
-        }
+        Self::with_key(label.clone(), label)
     }
 
     /// Create an enabled ordinary menu row with a distinct selection key.
