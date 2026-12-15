@@ -435,3 +435,6 @@ impl MoonMenuItem {
         self
     }
 }
+
+#[cfg(test)]
+mod tests;
