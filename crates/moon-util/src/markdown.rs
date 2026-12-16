@@ -113,12 +113,7 @@ impl Display for MarkdownEscaped<'_> {
                 // character of the line of a block. There should probably be both an `escape_block`
                 // which does this and an `escape_inline` method which does not escape these.
                 '#' | '+' | '=' | '-' => {
-                    match start_of_unescaped {
-                        None => {}
-                        Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
-                        }
-                    }
+                    write_pending_run(formatter, self.0, start_of_unescaped, ix)?;
                     write!(formatter, "\\")?;
                     // Can include this char in the "unescaped" text since a
                     // backslash was just emitted.
@@ -127,24 +122,14 @@ impl Display for MarkdownEscaped<'_> {
                 // Escaped since `<` is used in opening HTML tags. `&lt;` is used since Markdown
                 // supports HTML entities, and this allows the text to be used directly in HTML.
                 '<' => {
-                    match start_of_unescaped {
-                        None => {}
-                        Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
-                        }
-                    }
+                    write_pending_run(formatter, self.0, start_of_unescaped, ix)?;
                     write!(formatter, "&lt;")?;
                     start_of_unescaped = None;
                 }
                 // Escaped since `>` is used for blockquotes. `&gt;` is used since Markdown supports
                 // HTML entities, and this allows the text to be used directly in HTML.
                 '>' => {
-                    match start_of_unescaped {
-                        None => {}
-                        Some(start_of_unescaped) => {
-                            write!(formatter, "{}", &self.0[start_of_unescaped..ix])?;
-                        }
-                    }
+                    write_pending_run(formatter, self.0, start_of_unescaped, ix)?;
                     write!(formatter, "&gt;")?;
                     start_of_unescaped = None;
                 }
@@ -155,10 +140,29 @@ impl Display for MarkdownEscaped<'_> {
                 }
             }
         }
-        if let Some(start_of_unescaped) = start_of_unescaped {
-            write!(formatter, "{}", &self.0[start_of_unescaped..])?;
-        }
-        Ok(())
+        write_pending_run(formatter, self.0, start_of_unescaped, self.0.len())
+    }
+}
+
+/// Writes the pending run of `text` that needs no escaping, `text[start..end]`, when one is open.
+///
+/// Args:
+///     formatter: Output the run is written to.
+///     text: The whole text being escaped.
+///     start: Byte offset where the open run begins, or `None` when no run is pending.
+///     end: Byte offset, on a char boundary, where the run stops.
+///
+/// Returns:
+///     The formatter's error, if writing fails; `Ok` when nothing was pending.
+fn write_pending_run(
+    formatter: &mut Formatter<'_>,
+    text: &str,
+    start: Option<usize>,
+    end: usize,
+) -> std::fmt::Result {
+    match start {
+        None => Ok(()),
+        Some(start) => write!(formatter, "{}", &text[start..end]),
     }
 }
 
