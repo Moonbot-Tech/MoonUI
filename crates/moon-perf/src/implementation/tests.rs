@@ -295,6 +295,34 @@ fn equal_importance_and_weight_sort_by_name() {
     assert_eq!(names_of(&output), ["a", "b"]);
 }
 
+/// Catches `compare_perf` dropping a category whose matched tests all weigh 0.
+///
+/// `#[perf(weight = 0)]` is accepted, and a test with it still ran in both
+/// runs. Using the weight sum as the "no runs" test drops the category, so the
+/// report prints `(no matching tests)` for tests that did match. When every
+/// weight is equal the weighted mean is the plain mean, and all-zero weights
+/// are equal too. By hand: 100 ms now against 200 ms before over the same
+/// iterations is 200 / 100 - 1 = +1.0 for max, mean and min.
+///
+/// # Panics
+/// Panics if the category is missing or a shift differs.
+#[test]
+fn zero_weight_tests_still_report_their_category() {
+    let current = one_success("bench", Importance::Average, 0, 100);
+    let baseline = one_success("bench", Importance::Average, 0, 200);
+    let report = current.compare_perf(baseline);
+    assert!(
+        report.deltas.contains_key(&Importance::Average),
+        "matched zero-weight tests must keep their category: {report}"
+    );
+    let shift = expected_shift(100, 200);
+    let (max, mean, min) = shift_of(&report, Importance::Average);
+    assert!(
+        close_to(max, shift) && close_to(mean, shift) && close_to(min, shift),
+        "expected {shift} everywhere, got max={max} mean={mean} min={min}"
+    );
+}
+
 /// Catches `PerfReport`'s table printing categories in hash-map order.
 ///
 /// The comparison table reverses its category list so the most relevant
