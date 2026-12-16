@@ -236,6 +236,9 @@ fn count_max_consecutive_chars(text: &str, search: char) -> usize {
 }
 
 #[cfg(test)]
+mod markdown_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
