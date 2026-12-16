@@ -270,6 +270,10 @@ impl Output {
                 // Running totals for averaging out tests.
                 let mut r_total_numerator = 0.;
                 let mut r_total_denominator = 0;
+                // Unweighted sum and count of the matched tests. A test may weigh 0,
+                // so the weight sum cannot tell whether any test matched.
+                let mut r_plain_total = 0.;
+                let mut r_matched = 0_u32;
                 // Yeah this is O(n^2), but realistically it'll hardly be a bottleneck.
                 for (name, (s_timings, s_iters, weight)) in self_data {
                     // Only use the new weights if they conflict.
@@ -288,12 +292,20 @@ impl Output {
                     }
                     r_total_numerator += shift * f64::from(weight);
                     r_total_denominator += u32::from(weight);
+                    r_plain_total += shift;
+                    r_matched += 1;
                 }
                 // There were no runs here!
-                if r_total_denominator == 0 {
+                if r_matched == 0 {
                     None
                 } else {
-                    let mean = r_total_numerator / f64::from(r_total_denominator);
+                    // Every matched test weighs 0. Equal weights make the weighted
+                    // mean the plain mean, so fall back to it.
+                    let mean = if r_total_denominator == 0 {
+                        r_plain_total / f64::from(r_matched)
+                    } else {
+                        r_total_numerator / f64::from(r_total_denominator)
+                    };
                     // TODO: also aggregate standard deviation? That's harder to keep
                     // meaningful, though, since we dk which tests are correlated.
                     Some((cat, PerfDelta { max, mean, min }))
