@@ -51,8 +51,8 @@ use crate::{
     PlatformKeyboardMapper, Point, Priority, PromptBuilder, PromptButton, PromptHandle,
     PromptLevel, Render, RenderImage, RenderablePromptHandle, Reservation, ScreenCaptureSource,
     SharedString, SubscriberSet, Subscription, SvgRenderer, Task, TextRenderingMode, TextSystem,
-    ThermalState, Window, WindowAppearance, WindowButtonLayout, WindowHandle, WindowId,
-    WindowInvalidator,
+    ThermalState, TrayIcon, TrayIconEvent, Window, WindowAppearance, WindowButtonLayout,
+    WindowHandle, WindowId, WindowInvalidator,
     colors::{Colors, GlobalColors},
     hash, init_app_menus,
 };
@@ -261,6 +261,8 @@ pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
 type WindowClosedHandler = Box<dyn FnMut(&mut App, WindowId)>;
+/// An observer of [`TrayIconEvent`]s; returns whether it stays subscribed.
+type TrayIconEventHandler = Box<dyn FnMut(&TrayIconEvent, &mut App) -> bool + 'static>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
 type NewEntityListener = Box<dyn FnMut(AnyEntity, &mut Option<&mut Window>, &mut App) + 'static>;
 
@@ -639,6 +641,7 @@ pub struct App {
     pub(crate) keystroke_interceptors: SubscriberSet<(), KeystrokeObserver>,
     pub(crate) keyboard_layout_observers: SubscriberSet<(), Handler>,
     pub(crate) thermal_state_observers: SubscriberSet<(), Handler>,
+    pub(crate) tray_icon_event_observers: SubscriberSet<(), TrayIconEventHandler>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
     pub(crate) quit_observers: SubscriberSet<(), QuitHandler>,
@@ -767,6 +770,7 @@ impl App {
                 keystroke_interceptors: SubscriberSet::new(),
                 keyboard_layout_observers: SubscriberSet::new(),
                 thermal_state_observers: SubscriberSet::new(),
+                tray_icon_event_observers: SubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SubscriberSet::new(),
                 restart_observers: SubscriberSet::new(),
@@ -821,6 +825,28 @@ impl App {
                         .clone()
                         .retain(&(), move |callback| (callback)(cx));
                 }
+            }
+        }));
+
+        platform.on_tray_icon_event(Box::new({
+            let app = Rc::downgrade(&app);
+            let foreground_executor = platform.foreground_executor();
+            move |event| {
+                // A tray notification comes from another process and can be pumped while the
+                // app is already borrowed (a modal loop, a nested `PeekMessage`), so it is not
+                // delivered in place: it is queued as a foreground task, which only runs once
+                // the current borrow is gone. Order is kept: the queue is FIFO.
+                let app = app.clone();
+                foreground_executor
+                    .spawn(async move {
+                        if let Some(app) = app.upgrade() {
+                            let cx = &mut app.borrow_mut();
+                            cx.tray_icon_event_observers
+                                .clone()
+                                .retain(&(), |callback| callback(&event, cx));
+                        }
+                    })
+                    .detach();
             }
         }));
 
@@ -2206,6 +2232,48 @@ impl App {
     /// Sets the right click menu for the app icon in the dock
     pub fn set_dock_menu(&self, menus: Vec<MenuItem>) {
         self.platform.set_dock_menu(menus, &self.keymap.borrow())
+    }
+
+    /// Shows the application's notification-area ("system tray") icon, updates it in place when
+    /// one is already shown, or removes it with `None`. One icon per application.
+    ///
+    /// To keep running after the last window closes, combine it with
+    /// [`QuitMode::Explicit`] and quit from a menu item instead.
+    ///
+    /// # Errors
+    /// When the platform has no tray backend (macOS, web, headless) or the native icon could not
+    /// be created. A shell that is merely not running yet (Explorer during sign-in, no
+    /// StatusNotifierItem host on Linux) is not an error: the icon appears once it starts, and
+    /// [`Self::is_tray_icon_visible`] reports the gap meanwhile.
+    pub fn set_tray_icon(&self, icon: Option<TrayIcon>) -> Result<()> {
+        self.platform.set_tray_icon(icon)
+    }
+
+    /// Whether the desktop is displaying the tray icon right now. Ask before hiding the last
+    /// window into the tray: false means the user would be left with no way back — no icon set,
+    /// the shell not running, or (Linux) no StatusNotifierItem host, as on stock GNOME without
+    /// the AppIndicator extension. On Linux it follows [`Self::set_tray_icon`] a D-Bus round
+    /// trip later, so ask when the answer is needed, not right after showing.
+    pub fn is_tray_icon_visible(&self) -> bool {
+        self.platform.is_tray_icon_visible()
+    }
+
+    /// Invokes `callback` for every click and menu pick on the tray icon, until the returned
+    /// [`Subscription`] is dropped. Events are delivered on the main thread, in order, after the
+    /// current update finishes.
+    pub fn on_tray_icon_event(
+        &self,
+        mut callback: impl FnMut(&TrayIconEvent, &mut App) + 'static,
+    ) -> Subscription {
+        let (subscription, activate) = self.tray_icon_event_observers.insert(
+            (),
+            Box::new(move |event, cx| {
+                callback(event, cx);
+                true
+            }),
+        );
+        activate();
+        subscription
     }
 
     /// Performs the action associated with the given dock menu item, only used on Windows for now.
