@@ -258,6 +258,9 @@ impl From<(char, char)> for TextRangeMarker {
 }
 
 #[cfg(test)]
+mod marked_text_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{generate_marked_text, marked_text_ranges};
 
