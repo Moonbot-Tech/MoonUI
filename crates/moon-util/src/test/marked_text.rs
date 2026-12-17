@@ -48,29 +48,13 @@ pub fn marked_text_ranges_by(
                         .map(|empty_index| empty_index..empty_index)
                         .collect::<Vec<Range<usize>>>(),
                     TextRangeMarker::Range(start_marker, end_marker) => {
-                        let starts = marker_offsets.remove(&start_marker).unwrap_or_default();
-                        let ends = marker_offsets.remove(&end_marker).unwrap_or_default();
-                        assert_eq!(starts.len(), ends.len(), "marked ranges are unbalanced");
-                        starts
-                            .into_iter()
-                            .zip(ends)
-                            .map(|(start, end)| {
-                                assert!(end >= start, "marked ranges must be disjoint");
-                                start..end
-                            })
+                        take_marker_pairs(&mut marker_offsets, start_marker, end_marker)
+                            .map(|(start, end)| start..end)
                             .collect::<Vec<Range<usize>>>()
                     }
                     TextRangeMarker::ReverseRange(start_marker, end_marker) => {
-                        let starts = marker_offsets.remove(&start_marker).unwrap_or_default();
-                        let ends = marker_offsets.remove(&end_marker).unwrap_or_default();
-                        assert_eq!(starts.len(), ends.len(), "marked ranges are unbalanced");
-                        starts
-                            .into_iter()
-                            .zip(ends)
-                            .map(|(start, end)| {
-                                assert!(end >= start, "marked ranges must be disjoint");
-                                end..start
-                            })
+                        take_marker_pairs(&mut marker_offsets, start_marker, end_marker)
+                            .map(|(start, end)| end..start)
                             .collect::<Vec<Range<usize>>>()
                     }
                 },
@@ -79,6 +63,26 @@ pub fn marked_text_ranges_by(
         .collect();
 
     (unmarked_text, range_lookup)
+}
+
+/// Removes the offsets of `start_marker` and `end_marker` from `marker_offsets` and pairs the
+/// n-th start with the n-th end, as `(start, end)`.
+///
+/// Panics with "marked ranges are unbalanced" when the two markers occur a different number of
+/// times, and, as the pairs are consumed, with "marked ranges must be disjoint" when an end
+/// offset precedes its start.
+fn take_marker_pairs(
+    marker_offsets: &mut HashMap<char, Vec<usize>>,
+    start_marker: char,
+    end_marker: char,
+) -> impl Iterator<Item = (usize, usize)> {
+    let starts = marker_offsets.remove(&start_marker).unwrap_or_default();
+    let ends = marker_offsets.remove(&end_marker).unwrap_or_default();
+    assert_eq!(starts.len(), ends.len(), "marked ranges are unbalanced");
+    starts.into_iter().zip(ends).map(|(start, end)| {
+        assert!(end >= start, "marked ranges must be disjoint");
+        (start, end)
+    })
 }
 
 /// Construct a string and a list of ranges within that string using a single
