@@ -59,6 +59,8 @@ cargo run -p moon-gpui --example hello_world
 - `move_entity_between_windows` shows moving an entity between windows.
 - `on_window_close_quit` demonstrates quitting when a window closes.
 - `set_menus` shows application menu setup.
+- `tray_icon` keeps the application alive in the notification area (Windows, Linux) after its
+  window closes: icon, tooltip, context menu, and click events.
 - `window` demonstrates creating normal, dialog, popup, and floating windows.
 - `window_positioning` demonstrates window bounds and placement.
 - `window_shadow` demonstrates window shadow styling.

@@ -2,6 +2,7 @@ mod app_menu;
 mod control_click;
 mod keyboard;
 mod keystroke;
+mod tray;
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[expect(missing_docs)]
@@ -75,6 +76,7 @@ pub use app_menu::*;
 pub use control_click::*;
 pub use keyboard::*;
 pub use keystroke::*;
+pub use tray::*;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use test::*;
@@ -209,6 +211,31 @@ pub trait Platform: 'static {
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>);
     fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>);
     fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
+
+    /// Shows or updates the notification-area icon, or removes it with `None`.
+    ///
+    /// The default is for platforms without a tray backend: removing succeeds, showing reports
+    /// that the platform has none.
+    fn set_tray_icon(&self, icon: Option<TrayIcon>) -> Result<()> {
+        match icon {
+            None => Ok(()),
+            Some(_) => Err(anyhow::anyhow!(
+                "this platform has no notification-area icon support"
+            )),
+        }
+    }
+
+    /// Whether the desktop is displaying the icon last set with [`Self::set_tray_icon`] right
+    /// now. False when none is set, while the shell or the StatusNotifierItem host is not
+    /// running, and on platforms without a tray backend. On Linux the icon is registered over
+    /// D-Bus in the background, so this follows a show or a removal a round trip later.
+    fn is_tray_icon_visible(&self) -> bool {
+        false
+    }
+
+    /// Registers the one receiver of [`TrayIconEvent`]s, replacing any earlier one. Called on
+    /// the main thread.
+    fn on_tray_icon_event(&self, _callback: Box<dyn FnMut(TrayIconEvent)>) {}
 
     fn thermal_state(&self) -> ThermalState;
     fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>);

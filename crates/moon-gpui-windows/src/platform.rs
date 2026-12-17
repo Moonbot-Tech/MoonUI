@@ -66,6 +66,10 @@ pub(crate) struct WindowsPlatformState {
     /// Shared with each window so `WM_SETCURSOR` can read it directly.
     pub(crate) cursor_visible: Arc<AtomicBool>,
     directx_devices: RefCell<Option<DirectXDevices>>,
+    /// The notification-area icon's window, created on the first icon shown.
+    tray: RefCell<Option<Rc<WindowsTray>>>,
+    /// The receiver of tray clicks, shared with the tray window, which calls it.
+    tray_events: TrayEventSlot,
 }
 
 #[derive(Default)]
@@ -92,6 +96,8 @@ impl WindowsPlatformState {
             cursor_visible: Arc::new(AtomicBool::new(true)),
             directx_devices: RefCell::new(directx_devices),
             menus: RefCell::new(Vec::new()),
+            tray: RefCell::new(None),
+            tray_events: TrayEventSlot::default(),
         }
     }
 }
@@ -436,6 +442,10 @@ impl Platform for WindowsPlatform {
         self.inner
             .with_callback(|callbacks| &callbacks.quit, |callback| callback());
 
+        // `ExitProcess` below runs no destructors, and the shell keeps a dead process's tray
+        // icon until the pointer passes over it: remove it while we still can.
+        drop(self.inner.state.tray.borrow_mut().take());
+
         // Bypass the CRT exit logic, which runs atexit handlers before calling ExitProcess.
         // aws-lc registers an atexit handler that intentionally acquires a lock without releasing it.
         // aws-lc also has thread_local objects which acquire this lock in their destructor.
@@ -692,6 +702,36 @@ impl Platform for WindowsPlatform {
             .callbacks
             .validate_app_menu_command
             .set(Some(callback));
+    }
+
+    fn set_tray_icon(&self, icon: Option<TrayIcon>) -> Result<()> {
+        // Cloned out of the cell before use: the shell call inside may dispatch messages whose
+        // handlers come back here.
+        let existing = self.inner.state.tray.borrow().clone();
+        let tray = match (existing, &icon) {
+            (Some(tray), _) => tray,
+            // Nothing shown and nothing asked for: no window needed.
+            (None, None) => return Ok(()),
+            (None, Some(_)) => {
+                let tray = Rc::new(WindowsTray::new(self.inner.state.tray_events.clone())?);
+                *self.inner.state.tray.borrow_mut() = Some(tray.clone());
+                tray
+            }
+        };
+        tray.set(icon)
+    }
+
+    fn is_tray_icon_visible(&self) -> bool {
+        self.inner
+            .state
+            .tray
+            .borrow()
+            .as_ref()
+            .is_some_and(|tray| tray.is_visible())
+    }
+
+    fn on_tray_icon_event(&self, callback: Box<dyn FnMut(TrayIconEvent)>) {
+        self.inner.state.tray_events.set(Some(callback));
     }
 
     fn app_path(&self) -> Result<PathBuf> {

@@ -20,13 +20,13 @@ use gpui_util::{ResultExt as _, new_std_command};
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
-use crate::linux::{LinuxDispatcher, PriorityQueueCalloopReceiver};
+use crate::linux::{LinuxDispatcher, LinuxTray, PriorityQueueCalloopReceiver, TrayEventSlot};
 use gpui::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, DisplayId,
     ForegroundExecutor, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Result, RunnableVariant, Task, ThermalState, WindowAppearance,
-    WindowButtonLayout, WindowParams,
+    PlatformWindow, Result, RunnableVariant, Task, ThermalState, TrayIcon, TrayIconEvent,
+    WindowAppearance, WindowButtonLayout, WindowParams,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use gpui::{Pixels, Point, px};
@@ -122,6 +122,10 @@ pub(crate) struct LinuxCommon {
     pub(crate) callbacks: PlatformHandlers,
     pub(crate) signal: LoopSignal,
     pub(crate) menus: Vec<OwnedMenu>,
+    /// The notification-area icon, started on the first icon shown.
+    pub(crate) tray: Option<LinuxTray>,
+    /// The receiver of tray clicks, read by the tray's foreground task.
+    pub(crate) tray_events: TrayEventSlot,
 }
 
 impl LinuxCommon {
@@ -149,6 +153,8 @@ impl LinuxCommon {
             callbacks,
             signal,
             menus: Vec::new(),
+            tray: None,
+            tray_events: TrayEventSlot::default(),
         };
 
         (common, main_receiver)
@@ -501,6 +507,42 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
         self.inner.with_common(|common| {
             common.callbacks.validate_app_menu_command = Some(callback);
         });
+    }
+
+    /// Never fails here: the D-Bus service starts in the background, and a missing session bus
+    /// or StatusNotifierItem host is logged and shows as `is_tray_icon_visible() == false`.
+    fn set_tray_icon(&self, icon: Option<TrayIcon>) -> Result<()> {
+        self.inner.with_common(|common| {
+            if common.tray.is_none() && icon.is_none() {
+                return;
+            }
+            let LinuxCommon {
+                tray,
+                background_executor,
+                foreground_executor,
+                tray_events,
+                ..
+            } = common;
+            tray.get_or_insert_with(|| {
+                LinuxTray::new(
+                    background_executor,
+                    foreground_executor,
+                    tray_events.clone(),
+                )
+            })
+            .set(icon);
+        });
+        Ok(())
+    }
+
+    fn is_tray_icon_visible(&self) -> bool {
+        self.inner
+            .with_common(|common| common.tray.as_ref().is_some_and(LinuxTray::is_visible))
+    }
+
+    fn on_tray_icon_event(&self, callback: Box<dyn FnMut(TrayIconEvent)>) {
+        self.inner
+            .with_common(|common| common.tray_events.set(Some(callback)));
     }
 
     fn app_path(&self) -> Result<PathBuf> {
