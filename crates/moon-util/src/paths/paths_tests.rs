@@ -1,10 +1,27 @@
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::{
-    PathStyle, component_matches_ignore_ascii_case, insert_subtree, normalize_lexically,
-    path_within_subtree,
+    PathStyle, component_matches_ignore_ascii_case, insert_subtree, natural_sort,
+    normalize_lexically, path_within_subtree,
 };
+
+/// Catches `natural_sort` comparing a digit run past `u128::MAX` with a shorter one as plain
+/// strings, which ranks `file9` after `file1` followed by 40 zeros (9 < 10^40 by hand) and
+/// breaks transitivity: `file9 < file10 < file1000…` while `file1000… < file9`.
+#[test]
+fn natural_sort_orders_a_digit_run_past_u128_by_value() {
+    let huge = format!("file1{}", "0".repeat(40));
+    assert_eq!(natural_sort("file9", &huge), Ordering::Less);
+    assert_eq!(natural_sort(&huge, "file9"), Ordering::Greater);
+    assert_eq!(natural_sort("file10", &huge), Ordering::Less);
+    assert_eq!(
+        natural_sort(&format!("file0{}", &huge[4..]), &huge),
+        Ordering::Greater,
+        "an equal value with a leading zero still sorts after the shorter run"
+    );
+}
 
 /// Catches `normalize_lexically` dropping a `..` pop or keeping a `.` component,
 /// which would leave `foo/../bar` at `foo/bar` and open the wrong directory.
