@@ -1052,7 +1052,7 @@ where
 /// The function implements the following comparison rules:
 /// 1. Different numeric values: Compares by actual numeric value (e.g., "2" < "10")
 /// 2. Leading zeros: When values are equal, longer sequence wins (e.g., "002" > "2")
-/// 3. Large numbers: Falls back to string comparison for numbers that would overflow u128
+/// 3. Large numbers: Compares significant digits for numbers that would overflow u128
 ///
 /// # Examples
 ///
@@ -1071,7 +1071,8 @@ where
 /// 3. For equal lengths, compares digit by digit
 /// 4. For different lengths:
 ///    - Attempts numeric comparison first (for numbers up to 2^128 - 1)
-///    - Falls back to string comparison if numbers would overflow
+///    - Falls back to comparing significant digits (count, then digit by digit) if numbers
+///      would overflow
 ///
 /// The function advances both iterators past their respective numeric sequences,
 /// regardless of the comparison result.
@@ -1104,8 +1105,16 @@ where
                     ord => ord,
                 }
             } else {
-                // If parsing fails (overflow), compare as strings
-                a_num_str.cmp(&b_num_str)
+                // Past u128 the value is ordered by its significant digits: more of them is
+                // larger, an equal count compares digit by digit. A plain string comparison
+                // would rank "9" above "1" followed by 40 zeros.
+                let a_significant = a_num_str.trim_start_matches('0');
+                let b_significant = b_num_str.trim_start_matches('0');
+                a_significant
+                    .len()
+                    .cmp(&b_significant.len())
+                    .then_with(|| a_significant.cmp(b_significant))
+                    .then(ordering)
             }
         }
     }
@@ -1121,7 +1130,7 @@ where
 /// * Case-sensitive with lowercase priority: When comparing same letters, lowercase comes before uppercase
 /// * Numbers are compared by numeric value, not character by character
 /// * Leading zeros affect ordering when numeric values are equal
-/// * Can handle numbers larger than u128::MAX (falls back to string comparison)
+/// * Can handle numbers larger than u128::MAX (compared by their significant digits)
 /// * When strings are equal case-insensitively, lowercase is prioritized (lowercase < uppercase)
 ///
 /// # Algorithm
