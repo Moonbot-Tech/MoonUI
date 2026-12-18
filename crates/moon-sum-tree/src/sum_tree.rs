@@ -255,19 +255,7 @@ impl<T: Item> SumTree<T> {
         while iter.peek().is_some() {
             let items: ArrayVec<T, { 2 * TREE_BASE }, u8> =
                 iter.by_ref().take(2 * TREE_BASE).collect();
-            let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> =
-                items.iter().map(|item| item.summary(cx)).collect();
-
-            let mut summary = item_summaries[0].clone();
-            for item_summary in &item_summaries[1..] {
-                <T::Summary as Summary>::add_summary(&mut summary, item_summary, cx);
-            }
-
-            nodes.push(SumTree(Arc::new(Node::Leaf {
-                summary,
-                items,
-                item_summaries,
-            })));
+            nodes.push(Self::leaf_from_items(items, cx));
         }
 
         let mut parent_nodes = Vec::new();
@@ -325,20 +313,7 @@ impl<T: Item> SumTree<T> {
         let mut nodes = iter
             .into_par_iter()
             .chunks(2 * TREE_BASE)
-            .map(|items| {
-                let items: ArrayVec<T, { 2 * TREE_BASE }, u8> = items.into_iter().collect();
-                let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> =
-                    items.iter().map(|item| item.summary(cx)).collect();
-                let mut summary = item_summaries[0].clone();
-                for item_summary in &item_summaries[1..] {
-                    <T::Summary as Summary>::add_summary(&mut summary, item_summary, cx);
-                }
-                SumTree(Arc::new(Node::Leaf {
-                    summary,
-                    items,
-                    item_summaries,
-                }))
-            })
+            .map(|items| Self::leaf_from_items(items.into_iter().collect(), cx))
             .collect::<Vec<_>>();
 
         let mut height = 0;
@@ -374,6 +349,26 @@ impl<T: Item> SumTree<T> {
             debug_assert_eq!(nodes.len(), 1);
             nodes.pop().unwrap()
         }
+    }
+
+    /// Builds one leaf from a chunk of `items`: each item's summary, plus their left-to-right sum.
+    ///
+    /// `items` must be non-empty, because its first summary seeds the sum.
+    fn leaf_from_items(
+        items: ArrayVec<T, { 2 * TREE_BASE }, u8>,
+        cx: <T::Summary as Summary>::Context<'_>,
+    ) -> Self {
+        let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }, u8> =
+            items.iter().map(|item| item.summary(cx)).collect();
+        let mut summary = item_summaries[0].clone();
+        for item_summary in &item_summaries[1..] {
+            <T::Summary as Summary>::add_summary(&mut summary, item_summary, cx);
+        }
+        SumTree(Arc::new(Node::Leaf {
+            summary,
+            items,
+            item_summaries,
+        }))
     }
 
     #[allow(unused)]
