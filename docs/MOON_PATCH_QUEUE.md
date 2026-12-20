@@ -162,6 +162,23 @@ switches them to version dependencies for publish-style output.
      (`moon-gpui/src/platform_scheduler.rs`) follow it; no workspace crate
      depends on `chrono`. A re-sync restores `DateTime<Utc>` in both files and
      the `chrono` dependency in both crates' `Cargo.toml`; keep `jiff`.
+   - Notification-area (system tray) icon, which upstream lacks: the types in
+     `moon-gpui/src/platform/tray.rs` (`TrayIcon`, `TrayIconImage`,
+     `TrayMenuItem`, `TrayIconEvent`), `App::set_tray_icon`,
+     `App::is_tray_icon_visible` and `App::on_tray_icon_event`, over three
+     `Platform` methods whose defaults mean "no tray backend" (showing an icon
+     errors, it is never visible) for macOS, web and the test platforms. Windows
+     (`moon-gpui-windows/src/tray.rs`) keeps a `Shell_NotifyIconW` icon on a
+     hidden top-level window, re-adds it on `TaskbarCreated` and removes it at
+     the end of `run`, before `ExitProcess`; Linux
+     (`moon-gpui-linux/src/linux/tray.rs`) serves a StatusNotifierItem through
+     `ksni` with its `async-io` feature.
+     `App::new_app` queues each tray event as a foreground task instead of
+     delivering it in place, because a shell notification can arrive while
+     the app is borrowed. On a re-sync keep the three `Platform` methods and
+     their backend implementations, the `tray_icon_event_observers` wiring in
+     `App::new_app`, the tray removal in the Windows `run`, and the `ksni`
+     dependency.
 
 2. Zed bugfix candidates kept separate from `gpu_canvas` when possible:
    - Windows DPI/restore-bounds behavior
