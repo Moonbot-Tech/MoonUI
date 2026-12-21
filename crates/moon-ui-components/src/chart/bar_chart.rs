@@ -30,7 +30,6 @@ where
     band: Option<Rc<dyn Fn(&T) -> B>>,
     value: Option<Rc<dyn Fn(&T) -> V>>,
     fill: Option<Rc<dyn Fn(&T, Bounds<f32>, Bounds<f32>, BarAlignment) -> Background>>,
-    #[allow(clippy::type_complexity)]
     fill_gradient:
         Option<Rc<dyn Fn(&T, RangeInclusive<f32>, &dyn Fn(f32) -> f32) -> [LinearColorStop; 2]>>,
     tick_margin: usize,
