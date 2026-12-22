@@ -310,7 +310,7 @@ impl TabPanel {
         self
     }
 
-    /// Mark stable panel names as emphasized non-draggable leading tabs.
+    /// Keep the named tabs at the leading edge and prevent dragging them.
     fn pinned_leading_panels(mut self, panel_names: Vec<SharedString>) -> Self {
         self.pinned_leading_panels = panel_names;
         self
@@ -826,7 +826,7 @@ pub struct DockArea {
     detach_allowed: bool,
     /// Whether user close requests are accepted independently of other structural edits.
     close_allowed: bool,
-    /// Stable panel names that remain leading, emphasized, and non-draggable in tab groups.
+    /// Stable panel names that remain first and non-draggable in tab groups.
     pinned_leading_panels: Vec<SharedString>,
     /// Host-supplied tooltips for every TabPanel's built-in header controls.
     panel_control_tooltips: DockPanelControlTooltips,
@@ -1158,7 +1158,7 @@ impl DockArea {
         cx.notify();
     }
 
-    /// Configure stable panel names that lead and receive emphasis in every tab group.
+    /// Configure the stable names of panels pinned to the start of each tab group.
     ///
     /// Duplicate names are removed in caller order. Existing tab groups are reordered immediately
     /// while retaining their active panel identity. Returns whether live topology changed.

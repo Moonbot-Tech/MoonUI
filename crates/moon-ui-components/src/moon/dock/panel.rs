@@ -19,6 +19,12 @@ pub trait Panel: EventEmitter<PanelEvent> + Render {
         None
     }
 
+    /// Return the text for the tab overflow menu, falling back to the panel name on `None`.
+    /// Panels with a custom title can supply a menu label while keeping the inline label empty.
+    fn overflow_label(&self, cx: &App) -> Option<SharedString> {
+        self.tab_name(cx)
+    }
+
     /// Build the element displayed as the panel title.
     fn title(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.panel_name()
@@ -105,6 +111,10 @@ pub trait PanelView: 'static {
     fn panel_name(&self, cx: &App) -> SharedString;
     /// Return an optional dock-tab label override.
     fn tab_name(&self, cx: &App) -> Option<SharedString>;
+    /// Return the overflow menu label, defaulting to the tab label for existing views.
+    fn overflow_label(&self, cx: &App) -> Option<SharedString> {
+        self.tab_name(cx)
+    }
     /// Build the panel title element.
     fn title(&self, window: &mut Window, cx: &mut App) -> AnyElement;
     /// Build optional content displayed after the panel title.
@@ -147,6 +157,11 @@ where
 
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         self.read(cx).tab_name(cx)
+    }
+
+    /// Forward the panel's overflow label through the type-erased view.
+    fn overflow_label(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).overflow_label(cx)
     }
 
     fn title(&self, window: &mut Window, cx: &mut App) -> AnyElement {
