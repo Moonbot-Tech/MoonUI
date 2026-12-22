@@ -389,7 +389,9 @@ impl RenderOnce for TabPanel {
                     overflow_items.push(
                         MoonMenuItem::with_key(
                             format!("{}:overflow:{ix}", self.id),
-                            tab_label.clone(),
+                            panel
+                                .overflow_label(cx)
+                                .unwrap_or_else(|| panel_name.clone()),
                         )
                         .checked(selected)
                         .selected(selected)
@@ -408,13 +410,6 @@ impl RenderOnce for TabPanel {
                     .pinned_leading_panels
                     .iter()
                     .any(|name| name.as_ref() == panel_name.as_ref());
-                let last_pinned = pinned
-                    && self.items.get(ix + 1).map_or(true, |next| {
-                        !self
-                            .pinned_leading_panels
-                            .iter()
-                            .any(|name| name.as_ref() == next.panel_name(cx).as_ref())
-                    });
                 let tab_debug_selector = format!("{}:tab-host:{ix}", self.id);
                 // The panel's own element right of the label (an unread badge, a status dot). The
                 // inherited dock already renders `title_suffix` in its tab bar; the Moon dock did
@@ -501,14 +496,6 @@ impl RenderOnce for TabPanel {
                             cx.stop_propagation();
                         }
                     });
-                if pinned {
-                    tab_host = tab_host
-                        .bg(rgba_from(p.accent, 0.08))
-                        .when(last_pinned, |tab| {
-                            tab.border_r(px(tokens.ui(1.0)))
-                                .border_color(rgba_from(p.accent, 0.72))
-                        });
-                }
                 if selected {
                     // Reuse the exact palette-backed underline from the top tab strip.
                     tab_host = tab_host.child(crate::moon::tab::moon_active_tab_underline_scaled(

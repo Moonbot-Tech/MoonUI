@@ -91,6 +91,11 @@ impl Panel for TrackingPanel {
         self.name
     }
 
+    /// Keep the visible name distinct from the stable key in overflow tests.
+    fn tab_name(&self, _cx: &gpui::App) -> Option<SharedString> {
+        Some(format!("{} tab", self.name).into())
+    }
+
     /// Record the active edge announced by the dock.
     fn set_active(&mut self, active: bool, _window: &mut Window, _cx: &mut Context<Self>) {
         self.probe.active.set(active);
@@ -146,6 +151,164 @@ impl gpui::Render for StandaloneTabHarness {
             "standalone-tabs",
             vec![self.first.clone(), self.second.clone()],
         )
+        .show_panel_controls(false)
+    }
+}
+
+/// Panel with an element title and no inline text.
+struct CustomTitlePanel;
+
+impl EventEmitter<PanelEvent> for CustomTitlePanel {}
+
+impl gpui::Render for CustomTitlePanel {
+    /// Leave the body empty so only the header and menu contribute text.
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        div()
+    }
+}
+
+impl Panel for CustomTitlePanel {
+    /// Return the persistence key, distinct from the menu label.
+    fn panel_name(&self) -> &'static str {
+        "custom"
+    }
+
+    /// Suppress the dock's inline label while the custom title is in use.
+    fn tab_name(&self, _cx: &gpui::App) -> Option<SharedString> {
+        Some("".into())
+    }
+
+    /// Provide a readable name for the checked row in the menu.
+    fn overflow_label(&self, _cx: &gpui::App) -> Option<SharedString> {
+        Some("Summary".into())
+    }
+}
+
+/// Record the dock's shaped strings while retaining deterministic headless font metrics.
+#[derive(Default)]
+struct MenuTextRecorder(std::sync::Mutex<Vec<String>>);
+
+impl gpui::PlatformTextSystem for MenuTextRecorder {
+    /// Ignore font bytes just as GPUI's headless text system does.
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
+        gpui::NoopTextSystem.add_fonts(fonts)
+    }
+
+    /// Expose the headless font inventory.
+    fn all_font_names(&self) -> Vec<String> {
+        gpui::NoopTextSystem.all_font_names()
+    }
+
+    /// Resolve fonts to the headless font ID.
+    fn font_id(&self, font: &gpui::Font) -> gpui::Result<gpui::FontId> {
+        gpui::NoopTextSystem.font_id(font)
+    }
+
+    /// Use GPUI's deterministic headless font metrics.
+    fn font_metrics(&self, font: gpui::FontId) -> gpui::FontMetrics {
+        gpui::NoopTextSystem.font_metrics(font)
+    }
+
+    /// Use GPUI's headless glyph bounds.
+    fn typographic_bounds(
+        &self,
+        font: gpui::FontId,
+        glyph: gpui::GlyphId,
+    ) -> gpui::Result<gpui::Bounds<f32>> {
+        gpui::NoopTextSystem.typographic_bounds(font, glyph)
+    }
+
+    /// Use GPUI's headless glyph advance.
+    fn advance(&self, font: gpui::FontId, glyph: gpui::GlyphId) -> gpui::Result<gpui::Size<f32>> {
+        gpui::NoopTextSystem.advance(font, glyph)
+    }
+
+    /// Map characters to GPUI's headless glyph IDs.
+    fn glyph_for_char(&self, font: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        gpui::NoopTextSystem.glyph_for_char(font, ch)
+    }
+
+    /// Keep the renderer headless.
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> gpui::Result<gpui::Bounds<gpui::DevicePixels>> {
+        gpui::NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    /// Delegate rasterization to GPUI's headless backend.
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> gpui::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        gpui::NoopTextSystem.rasterize_glyph(params, bounds)
+    }
+
+    /// Record text as GPUI shapes it so opening the menu reveals the actual row labels.
+    fn layout_line(
+        &self,
+        text: &str,
+        size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        self.0.lock().unwrap().push(text.to_owned());
+        gpui::NoopTextSystem.layout_line(text, size, runs)
+    }
+
+    /// Use GPUI's headless rendering mode.
+    fn recommended_rendering_mode(
+        &self,
+        font: gpui::FontId,
+        size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        gpui::NoopTextSystem.recommended_rendering_mode(font, size)
+    }
+}
+
+/// Catches reusing the empty inline label for the checked overflow row or falling back to
+/// the registry key instead of the ordinary panel's tab name.
+#[test]
+fn dock_overflow_shows_custom_and_default_labels_only_where_expected() {
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        let recorder = Arc::new(MenuTextRecorder::default());
+        let mut app = gpui::TestApp::with_text_system(recorder.clone());
+        app.update(crate::init);
+        app.update(|cx| MoonTheme::install_config(config, cx));
+        let mut window = app.open_window(|_, cx| StandaloneTabHarness {
+            first: Rc::new(cx.new(|_| CustomTitlePanel)),
+            second: tracking_panel("Notes", Rc::default(), cx),
+        });
+        window.draw();
+        {
+            let mut labels = recorder.0.lock().unwrap();
+            assert!(
+                labels.iter().any(|label| label == "NOTES TAB"),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case("Summary"))
+            );
+            labels.clear();
+        }
+        // With panel controls hidden, the chevron is the last control in the header.
+        let chevron = window.update(|_, window, cx| {
+            let half = px(tab_header_height(&MoonTheme::active_tokens(cx)) / 2.0);
+            point(window.viewport_size().width - half, half)
+        });
+        window.simulate_click(chevron, gpui::MouseButton::Left);
+        window.draw();
+        let labels = recorder.0.lock().unwrap();
+        assert!(
+            labels.iter().any(|label| label == "Notes tab"),
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|label| label == "Summary"), "{labels:?}");
     }
 }
 
@@ -1503,7 +1666,7 @@ fn disabled_close_keeps_reorder_split_and_activation_without_emitting_close(
 }
 
 /// Catches removing the pinned guard or insertion clamp from `dock.rs:DockArea` tab moves, which
-/// would let ChartTabs drift away from the emphasized leading edge in Auto mode.
+/// would let a pinned panel drift away from the leading edge.
 #[gpui::test]
 fn pinned_leading_panel_stays_first_and_blocks_user_drag(cx: &mut gpui::TestAppContext) {
     let window = cx.add_window(|_, _| DockTestHarness);
@@ -2120,6 +2283,64 @@ fn pump_frames(cx: &mut HeadlessAppContext, window: AnyWindowHandle, frames: usi
         })
         .expect("headless frame must draw");
         cx.run_until_parked();
+    }
+}
+
+/// Catches adding a fill or a trailing border to a pinned tab, which makes the inactive
+/// first tab appear selected alongside the active second tab.
+#[test]
+fn dock_pinning_an_inactive_tab_preserves_its_fills_and_borders() {
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        let scene = Rc::new(RefCell::new(RecordedScene::default()));
+        let recorded = scene.clone();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(()),
+            move || Some(Box::new(SkinSceneRecorder(recorded.clone()))),
+        );
+        cx.update(crate::init);
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        let window = cx
+            .open_window(size(px(480.0), px(240.0)), |window, cx| {
+                let dock = cx.new(|cx| DockArea::new("paint", None, window, cx));
+                dock.update(cx, |dock, cx| {
+                    dock.set_center(
+                        DockItem::Tabs {
+                            items: vec![panel("first"), panel("second")],
+                            active_ix: 1,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+                cx.new(|_| DockEntityHarness { dock })
+            })
+            .unwrap();
+        let paint = |cx: &mut HeadlessAppContext| {
+            pump_frames(cx, window.into(), 2);
+            // The recorder receives the submitted scene instead of producing a bitmap.
+            let _ = cx.capture_screenshot(window.into());
+            let quads = std::mem::take(&mut scene.borrow_mut().quads);
+            assert!(!quads.is_empty(), "the dock must submit a fresh frame");
+            quads
+                .into_iter()
+                .map(|q| (q.bounds, q.background, q.border_widths, q.border_color))
+                .collect::<Vec<_>>()
+        };
+        let ordinary = paint(&mut cx);
+        cx.update(|cx| {
+            window
+                .update(cx, |view, _, cx| {
+                    view.dock.update(cx, |dock, cx| {
+                        dock.set_pinned_leading_panels(vec!["first".into()], cx);
+                    });
+                })
+                .unwrap();
+        });
+        assert_eq!(paint(&mut cx), ordinary);
     }
 }
 
