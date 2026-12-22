@@ -180,6 +180,11 @@ fn scan_raw_hex_in_moon_base(src: &Path) -> Result<Vec<SourceHit>> {
 }
 
 /// Find builder methods that accept parameters but leave the component unchanged.
+///
+/// A signature is read from its one physical line or, when rustfmt wrapped it one parameter per
+/// line, through [`wrapped_builder_signature`]; either way the hit is reported at the `pub fn`
+/// line. A wrapped signature inside a block comment that starts its own line is not code and is
+/// skipped.
 fn scan_noop_markers(root: &Path) -> Result<Vec<SourceHit>> {
     let mut hits = scan_files(root, |line| {
         let trimmed = line.trim();
@@ -202,29 +207,102 @@ fn scan_noop_markers(root: &Path) -> Result<Vec<SourceHit>> {
 
         let text = read(entry.path())?;
         let lines = text.lines().collect::<Vec<_>>();
+        let mut comment_depth = 0;
         for (ix, line) in lines.iter().enumerate() {
             let trimmed = line.trim();
-            if !trimmed.starts_with("pub fn ")
-                || !trimmed.contains("(self, _")
-                || !trimmed.ends_with("-> Self {")
+            if comment_depth > 0 || trimmed.starts_with("/*") {
+                comment_depth = block_comment_depth_after(trimmed, comment_depth);
+            }
+
+            let wrapped = if comment_depth > 0 {
+                None
+            } else {
+                wrapped_builder_signature(&lines, ix)
+            };
+            let (signature, body_ix) = match &wrapped {
+                Some((joined, close_ix)) => (joined.as_str(), *close_ix),
+                None => (trimmed, ix),
+            };
+            if !signature.starts_with("pub fn ")
+                || !signature.contains("(self, _")
+                || !signature.ends_with("-> Self {")
             {
                 continue;
             }
 
-            let Some(param) = underscore_self_param(trimmed) else {
+            let Some(param) = underscore_self_param(signature) else {
                 continue;
             };
-            if !function_body_uses_param(&lines, ix, &param) {
+            if !function_body_uses_param(&lines, body_ix, &param) {
                 hits.push(SourceHit {
                     file: normalize_path(entry.path()),
                     line: ix + 1,
-                    text: trimmed.to_string(),
+                    text: signature.to_string(),
                 });
             }
         }
     }
 
     Ok(hits)
+}
+
+/// Return the block-comment nesting depth after `line`, given the depth before it.
+///
+/// Rust block comments nest, so an inner `*/` does not end the outer comment. Reading stops once the
+/// depth returns to zero: whatever follows on the line is code.
+fn block_comment_depth_after(line: &str, mut depth: usize) -> usize {
+    let mut rest = line;
+    loop {
+        match (rest.find("/*"), rest.find("*/")) {
+            (Some(open), close) if close.is_none_or(|close| open < close) => {
+                depth += 1;
+                rest = &rest[open + 2..];
+            }
+            (_, Some(close)) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return 0;
+                }
+                rest = &rest[close + 2..];
+            }
+            _ => return depth,
+        }
+    }
+}
+
+/// Join a builder signature that rustfmt wrapped one parameter per line into one line.
+///
+/// Returns the joined text and the index of the line holding the body's opening brace, or `None`
+/// when the line at `start` does not open such a signature. Only the layout rustfmt writes is
+/// accepted, so that text which merely resembles a signature never borrows a later function's
+/// lines: a `pub fn` line ending with `(`, then lines indented deeper than it, then `) -> Self {`
+/// back at its own indentation. Blank lines and `//` comments are left out of the joined text.
+fn wrapped_builder_signature(lines: &[&str], start: usize) -> Option<(String, usize)> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let first = lines[start].trim();
+    if !first.starts_with("pub fn ") || !first.ends_with('(') || first.contains(['{', ';']) {
+        return None;
+    }
+
+    let mut joined = first.to_string();
+    for (ix, line) in lines.iter().enumerate().skip(start + 1) {
+        let code = line.split("//").next().unwrap_or_default().trim();
+        if code.is_empty() {
+            continue;
+        }
+        let closes = indent(line) <= indent(lines[start]);
+        if closes && code != ") -> Self {" {
+            return None;
+        }
+        if !joined.ends_with('(') {
+            joined.push(' ');
+        }
+        joined.push_str(code);
+        if closes {
+            return Some((joined, ix));
+        }
+    }
+    None
 }
 
 /// Extract the underscore-prefixed parameter that follows a builder's `self` argument.

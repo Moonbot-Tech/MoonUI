@@ -4,8 +4,8 @@
 use std::fs;
 
 use super::{
-    function_body_uses_param, normalize_path, scan_raw_hex_in_moon, scan_raw_hex_in_moon_base,
-    underscore_self_param,
+    function_body_uses_param, normalize_path, scan_noop_markers, scan_raw_hex_in_moon,
+    scan_raw_hex_in_moon_base, underscore_self_param,
 };
 
 /// Lines exercising every branch of the raw-hex rule: the four literal constructors are hits, a
@@ -231,5 +231,174 @@ fn raw_hex_scan_flags_a_literal_on_a_line_naming_a_tone_or_palette() -> anyhow::
         .collect();
 
     assert_eq!(lines, [1, 2]);
+    Ok(())
+}
+
+/// Catches `source_metrics.rs:scan_noop_markers` reading only one-line builder signatures, so a
+/// no-op builder whose signature rustfmt wraps one parameter per line - any signature past its
+/// default 100-column `max_width` - never reaches the body check and `noop_public_api_markers`
+/// stays flat however many such builders land.
+///
+/// Expected by hand from the metric's own doc ("builder methods that accept parameters but leave
+/// the component unchanged"), on the shapes rustfmt leaves as written:
+/// - `tone` (line 2) ignores `_tone` and returns `self`, wrapped because the one-line form is
+///   over 100 columns: one hit.
+/// - `size` (line 9) uses `_size`: no hit.
+/// - `finish` (line 19) is a one-line function with a trailing comment, followed by `enable`, a
+///   builder without an underscore parameter: neither is a hit, and `finish` must not borrow
+///   `enable`'s `-> Self {` line.
+/// - `reset` (line 24) is the same one-line shape followed by `quiet` (line 25), a one-line no-op
+///   builder: only `quiet` is a hit, once.
+#[test]
+fn noop_scan_reads_a_builder_signature_rustfmt_wrapped_over_several_lines() -> anyhow::Result<()> {
+    let src = tempfile::tempdir()?;
+    fs::write(
+        src.path().join("badge.rs"),
+        concat!(
+            "impl MoonBadge {\n",
+            "    pub fn tone(\n",
+            "        self,\n",
+            "        _tone: impl Into<MoonBadgeToneOverrideWithAnExtraordinarilyLongDescriptiveName>,\n",
+            "    ) -> Self {\n",
+            "        self\n",
+            "    }\n",
+            "\n",
+            "    pub fn size(\n",
+            "        self,\n",
+            "        _size: impl Into<MoonBadgeSizeOverrideWithAnExtraordinarilyLongDescriptiveName>,\n",
+            "    ) -> Self {\n",
+            "        Self {\n",
+            "            size: _size.into(),\n",
+            "            ..self\n",
+            "        }\n",
+            "    }\n",
+            "\n",
+            "    pub fn finish(self, _event: bool) {} // Reserved.\n",
+            "    pub fn enable(mut self) -> Self {\n",
+            "        self.enabled = true;\n",
+            "        self\n",
+            "    }\n",
+            "    pub fn reset(&mut self) {} // Compatibility.\n",
+            "    pub fn quiet(self, _quiet: bool) -> Self {\n",
+            "        self\n",
+            "    }\n",
+            "}\n",
+        ),
+    )?;
+
+    let lines: Vec<usize> = scan_noop_markers(src.path())?
+        .into_iter()
+        .map(|hit| hit.line)
+        .collect();
+
+    assert_eq!(lines, [2, 25]);
+    Ok(())
+}
+
+/// Catches `source_metrics.rs:wrapped_builder_signature` joining text that is not one signature,
+/// which reports a no-op builder that does not exist and fails the audit on a clean change.
+///
+/// Expected by hand, one hit per real no-op builder in the source:
+/// - an unfinished commented-out signature must not hide or duplicate the builder after it;
+/// - a one-line function whose trailing comment ends with `(` must not borrow the next function's
+///   `-> Self {`;
+/// - a whole wrapped builder inside a block comment is not code, also after a nested comment;
+/// - a one-line block comment ends on its own line, so the wrapped builder after it still counts,
+///   as does one whose parameter list holds line comments and a blank line.
+#[test]
+fn noop_scan_joins_only_a_real_wrapped_signature() -> anyhow::Result<()> {
+    let cases: [(&str, &str, &[usize]); 6] = [
+        (
+            "unfinished commented-out signature",
+            concat!(
+                "impl MoonBadge {\n",
+                "    /*\n",
+                "    pub fn old(\n",
+                "    */\n",
+                "    pub fn quiet(self, _quiet: bool) -> Self {\n",
+                "        self\n",
+                "    }\n",
+                "}\n",
+            ),
+            &[5],
+        ),
+        (
+            "trailing comment ending with a parenthesis",
+            concat!(
+                "pub fn finish(self, _event: bool) {} // Reserved (\n",
+                "pub const fn enable(self) -> Self {\n",
+                "    self\n",
+                "}\n",
+            ),
+            &[],
+        ),
+        (
+            "wrapped builder inside a block comment",
+            concat!(
+                "/*\n",
+                "pub fn old(\n",
+                "    self,\n",
+                "    _quiet: bool,\n",
+                ") -> Self {\n",
+                "    self\n",
+                "}\n",
+                "*/\n",
+            ),
+            &[],
+        ),
+        (
+            "wrapped builder after a nested block comment",
+            concat!(
+                "/*\n",
+                "    /* Compatibility. */\n",
+                "    pub fn old(\n",
+                "        self,\n",
+                "        _quiet: bool,\n",
+                "    ) -> Self {\n",
+                "        self\n",
+                "    }\n",
+                "*/\n",
+            ),
+            &[],
+        ),
+        (
+            "comments and a blank line between parameters",
+            concat!(
+                "    pub fn quiet(\n",
+                "        // Consume the badge.\n",
+                "        self, // Unchanged.\n",
+                "\n",
+                "        _quiet: bool,\n",
+                "    ) -> Self {\n",
+                "        self\n",
+                "    }\n",
+            ),
+            &[1],
+        ),
+        (
+            "wrapped builder after a one-line block comment",
+            concat!(
+                "/* Compatibility. */\n",
+                "pub fn quiet(\n",
+                "    self,\n",
+                "    // Accepted for API parity.\n",
+                "    _quiet: bool,\n",
+                ") -> Self {\n",
+                "    self\n",
+                "}\n",
+            ),
+            &[2],
+        ),
+    ];
+
+    for (name, source, expected) in cases {
+        let src = tempfile::tempdir()?;
+        fs::write(src.path().join("badge.rs"), source)?;
+        let lines: Vec<usize> = scan_noop_markers(src.path())?
+            .into_iter()
+            .map(|hit| hit.line)
+            .collect();
+        assert_eq!(lines, expected, "{name}");
+    }
     Ok(())
 }
