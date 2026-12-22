@@ -367,8 +367,9 @@ pub enum MoonSize {
 /// existing text scaling. These are reference values, not already scaled pixels.
 ///
 /// `Xs` / `Sm` / `Md` text and radius match the reviewed checkbox values so controls align on a row;
-/// control height is not checkbox box size. Larger tiers extend the stepped scale for future
-/// consumers; adding this table does not migrate any component.
+/// control height is not checkbox box size. `MoonButton`, `MoonToggle`, `MoonBadge` and others read
+/// this table after snapping to the tiers they support. `Xl` and `Xxl` extend the stepped scale
+/// past `Lg`, the largest tier any component renders (buttons).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoonControlMetrics {
     /// Overall control height.

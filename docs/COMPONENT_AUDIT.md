@@ -144,10 +144,12 @@ developer runs, but backend `render_to_image` remains the cleaner final target.
 `MoonSize::control_metrics()` returns the shared `MoonControlMetrics` table in
 [`moon/foundation.rs`](../crates/moon-ui-components/src/moon/foundation.rs).
 Its doc comment defines every tier's design-reference values, the WCAG target-size
-floor (`Sm` is the intended terminal default; `Xs` needs the spacing exception),
+floor (`Sm` is the intended terminal default; `Xs` sits below the floor and is for
+dense strips under the spacing exception or a user-selectable Compact density),
 and zoom-only scaling for tiers, including text; custom sizes retain text scaling.
 `MoonSize::nearest(&supported)` snaps by tier steps, with ties going down, and
-requires a non-empty list. Component migrations adopt this table separately.
+requires a non-empty list. Components such as `MoonButton`, `MoonToggle` and
+`MoonBadge` read this table after snapping to the tiers they support.
 
 ## Public API Snapshot
 
@@ -216,8 +218,9 @@ vendor/longbridge-gpui-component-ui-src
 ```
 
 The manifest pins each upstream reference as `Longbridge::<component>@<sha>`.
-The current donor SHA is recorded in the vendored `UPSTREAM.md`. A donor-based
-baseline must not be checked without `--donor-root`; that is a false green.
+The current donor SHA is recorded in the vendored `UPSTREAM.md`. Checking the
+donor-based baseline without `--donor-root` fails. Refreshing it without
+`--donor-root` drops the donor hashes, and `component-audit` then fails.
 
 This guard does not prove Moon visual quality. It proves that every `Mirror` or
 `TrackedFork` component is still tied to a known Longbridge source path.
