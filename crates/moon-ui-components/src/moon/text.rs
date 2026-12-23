@@ -80,27 +80,7 @@ pub(crate) fn fit_text_to_width(
     max_width: f32,
     measure: impl Fn(&str) -> f32,
 ) -> (String, f32) {
-    const ELLIPSIS: &str = "\u{2026}";
-    let full_width = measure(text);
-    if full_width <= max_width {
-        return (text.to_string(), full_width);
-    }
-
-    let budget = (max_width - measure(ELLIPSIS)).max(0.0);
-    let mut prefix = String::new();
-    let mut used = 0.0;
-    let mut buffer = [0_u8; 4];
-    for ch in text.chars() {
-        let width = measure(ch.encode_utf8(&mut buffer));
-        if used + width > budget {
-            break;
-        }
-        used += width;
-        prefix.push(ch);
-    }
-    let fitted = format!("{}{ELLIPSIS}", prefix.trim_end());
-    let width = measure(&fitted);
-    (fitted, width)
+    fit_text_with_suffix(text, "", max_width, measure)
 }
 
 /// Fit a text prefix while preserving a required suffix such as a dropdown caret.
