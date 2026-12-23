@@ -339,6 +339,12 @@ impl Gallery {
                     cx,
                 );
             }
+            DockEvent::AddTabRequested { panels, .. } => {
+                this.push_event(
+                    format!("Dock add requested after {} tabs", panels.len()),
+                    cx,
+                );
+            }
         })
         .detach();
 

@@ -7,9 +7,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, EventEmitter, IntoElement as _, Modifiers,
-    ParentElement as _, SharedString, Styled as _, VisualTestContext, WeakEntity, Window, div,
-    point, px, size,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement as _, Modifiers, ParentElement as _, SharedString, Styled as _, VisualTestContext,
+    WeakEntity, Window, div, point, px, size,
 };
 
 use super::{
@@ -1506,7 +1506,8 @@ fn activation_paths_emit_the_exact_stable_panel_name(cx: &mut gpui::TestAppConte
                     DockEvent::LayoutChanged => event_order.borrow_mut().push("layout".to_string()),
                     DockEvent::DetachRequested { .. }
                     | DockEvent::PanelCloseRequested { .. }
-                    | DockEvent::TabContextMenu { .. } => {}
+                    | DockEvent::TabContextMenu { .. }
+                    | DockEvent::AddTabRequested { .. } => {}
                 })
                 .detach();
                 dock
@@ -1579,7 +1580,8 @@ fn disabled_detach_keeps_tab_reorder_close_and_activation_enabled(cx: &mut gpui:
                     }
                     DockEvent::LayoutChanged
                     | DockEvent::PanelActivated { .. }
-                    | DockEvent::TabContextMenu { .. } => {}
+                    | DockEvent::TabContextMenu { .. }
+                    | DockEvent::AddTabRequested { .. } => {}
                 })
                 .detach();
                 dock
@@ -1889,9 +1891,10 @@ use crate::{
     moon::{MoonFacetKind, MoonPalette, MoonSkin, MoonTheme, MoonThemeConfig, facet, rgba_from},
 };
 use gpui::{
-    AnyWindowHandle, AtlasKey, AtlasTile, Background, BoxShadow, DevicePixels, HeadlessAppContext,
-    NoopTextSystem, Pixels, PlatformAtlas, PlatformHeadlessRenderer, Point, Quad, ScaledPixels,
-    Scene, Shadow, Size, linear_color_stop, linear_gradient, transparent_black,
+    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTile, Background, BoxShadow,
+    DevicePixels, HeadlessAppContext, MonochromeSprite, NoopTextSystem, Pixels, PlatformAtlas,
+    PlatformHeadlessRenderer, Point, Quad, ScaledPixels, Scene, Shadow, Size, TileId,
+    linear_color_stop, linear_gradient, transparent_black,
 };
 use std::{borrow::Cow, sync::Arc};
 
@@ -2165,10 +2168,11 @@ fn a_floating_tile_is_a_popup_and_the_panel_inside_paints_no_surface() {
     }
 }
 
-/// The quads and shadows of the last rendered scene.
+/// The quads, shadows and icons of the last rendered scene.
 #[derive(Default)]
 struct RecordedScene {
     quads: Vec<Quad>,
+    icons: Vec<MonochromeSprite>,
     shadows: Vec<Shadow>,
 }
 
@@ -2227,28 +2231,40 @@ impl PlatformHeadlessRenderer for SkinSceneRecorder {
     fn render_scene(&mut self, scene: &Scene, _size: Size<DevicePixels>) -> anyhow::Result<()> {
         self.0.replace(RecordedScene {
             quads: scene.quads.clone(),
+            icons: scene.monochrome_sprites.clone(),
             shadows: scene.shadows.clone(),
         });
         Ok(())
     }
 
-    /// Fills and shadows do not depend on glyph or icon textures.
+    /// Icons keep their place and colour in the scene without real textures.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-        Arc::new(NoSpriteAtlas)
+        Arc::new(BlankTileAtlas)
     }
 }
 
-/// Omits sprites from the fill-and-shadow scene probe.
-struct NoSpriteAtlas;
+/// Answers every sprite with one blank tile, so the scene records where icons are painted.
+struct BlankTileAtlas;
 
-impl PlatformAtlas for NoSpriteAtlas {
-    /// Decline every sprite: the probe reads quads and shadows only.
+impl PlatformAtlas for BlankTileAtlas {
+    /// Hand out the blank tile without rasterizing anything.
     fn get_or_insert_with<'a>(
         &self,
         _key: &AtlasKey,
         _build: &mut dyn FnMut() -> anyhow::Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> anyhow::Result<Option<AtlasTile>> {
-        Ok(None)
+        Ok(Some(AtlasTile {
+            texture_id: AtlasTextureId {
+                index: 0,
+                kind: AtlasTextureKind::Monochrome,
+            },
+            tile_id: TileId(0),
+            padding: 0,
+            bounds: Bounds {
+                origin: Point::default(),
+                size: size(DevicePixels(16), DevicePixels(16)),
+            },
+        }))
     }
 
     /// Nothing was stored, so there is nothing to remove.
@@ -2719,4 +2735,380 @@ fn removing_a_named_panel_collapses_tabs_tiles_and_splits(cx: &mut gpui::TestApp
         }
         assert!(take(DockItem::Panel(panel("a"))).1.is_none());
     });
+}
+
+// ---- The add button after the last tab ----
+
+/// Build a strip of `count` synthetic panels named `p0`, `p1` and so on, `p1` in front, each with
+/// every built-in header control.
+fn numbered_tabs(count: usize) -> DockItem {
+    const NAMES: [&str; 9] = ["p0", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"];
+    DockItem::Tabs {
+        items: NAMES[..count]
+            .iter()
+            .map(|name| {
+                let panel = MoonDockPanel::new(*name, *name, |_, _| div().into_any_element());
+                Rc::new(panel.detachable(true)) as Rc<dyn PanelView>
+            })
+            .collect(),
+        active_ix: 1,
+    }
+}
+
+/// Hosts a dock and counts the mouse presses that get through it to the element behind.
+struct AddTabHarness {
+    dock: Entity<DockArea>,
+    presses: Rc<Cell<usize>>,
+}
+
+impl gpui::Render for AddTabHarness {
+    /// Render the dock over a press-counting backdrop.
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let presses = self.presses.clone();
+        div()
+            .size_full()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                presses.set(presses.get() + 1)
+            })
+            .child(self.dock.clone())
+    }
+}
+
+/// One dock in a test window of 300 by 240 pixels, with everything it reports.
+struct AddTabProbe {
+    dock: Entity<DockArea>,
+    /// Names and position of every add request.
+    requests: Rc<RefCell<Vec<(Vec<SharedString>, Point<Pixels>)>>>,
+    /// Number of every other dock event.
+    other_events: Rc<Cell<usize>>,
+    presses: Rc<Cell<usize>>,
+    cx: VisualTestContext,
+}
+
+impl AddTabProbe {
+    /// Open a window with `config` whose dock named `add` shows `center`.
+    fn open(config: MoonThemeConfig, center: DockItem, cx: &mut gpui::TestAppContext) -> Self {
+        cx.update(crate::init);
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let other_events = Rc::new(Cell::new(0));
+        let presses = Rc::new(Cell::new(0));
+        let window = cx.open_window(size(px(300.0), px(240.0)), {
+            let (requests, other_events) = (requests.clone(), other_events.clone());
+            let presses = presses.clone();
+            move |window, cx| {
+                let dock = cx.new(|cx| DockArea::new("add", None, window, cx));
+                dock.update(cx, |dock, cx| dock.set_center(center, window, cx));
+                cx.subscribe(&dock, move |_, _, event: &DockEvent, _| match event {
+                    DockEvent::AddTabRequested { panels, position } => {
+                        requests.borrow_mut().push((panels.clone(), *position))
+                    }
+                    _ => other_events.set(other_events.get() + 1),
+                })
+                .detach();
+                AddTabHarness { dock, presses }
+            }
+        });
+        let dock = window
+            .update(cx, |harness, _, _| harness.dock.clone())
+            .expect("the harness window must stay open");
+        let cx = VisualTestContext::from_window(window.into(), cx);
+        Self {
+            dock,
+            requests,
+            other_events,
+            presses,
+            cx,
+        }
+    }
+
+    /// Change the dock, then draw it.
+    fn update(&mut self, change: impl FnOnce(&mut DockArea, &mut Window, &mut Context<DockArea>)) {
+        let dock = self.dock.clone();
+        self.cx
+            .update(|window, cx| dock.update(cx, |dock, cx| change(dock, window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    /// Offer the add button on every strip `offered` accepts, then draw the dock.
+    fn offer(&mut self, offered: impl Fn(&[SharedString]) -> bool + 'static) {
+        self.update(|dock, _, cx| {
+            dock.set_add_tab_predicate(Some(Rc::new(move |names, _| offered(names))), cx)
+        });
+    }
+
+    /// Bounds of an element the dock must have rendered.
+    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} must be rendered"))
+    }
+}
+
+/// Catches `tab_panel.rs:TabPanel::add_tab_button` offering the button without a host asking for
+/// it, or keeping it after the host withdrew: every existing dock would grow a dead "+".
+#[test]
+fn dock_paints_no_add_button_unless_the_host_offers_it() {
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        let scene = Rc::new(RefCell::new(RecordedScene::default()));
+        let recorded = scene.clone();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(()),
+            move || Some(Box::new(SkinSceneRecorder(recorded.clone()))),
+        );
+        cx.update(crate::init);
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        for count in [2, 9] {
+            let window = cx
+                .open_window(size(px(300.0), px(240.0)), |window, cx| {
+                    let dock = cx.new(|cx| DockArea::new("paint", None, window, cx));
+                    dock.update(cx, |dock, cx| {
+                        dock.set_center(numbered_tabs(count), window, cx)
+                    });
+                    cx.new(|_| DockEntityHarness { dock })
+                })
+                .unwrap();
+            let mut paint = |answer: Option<bool>| {
+                cx.update(|cx| {
+                    window
+                        .update(cx, |view, _, cx| {
+                            view.dock.update(cx, |dock, cx| {
+                                let predicate = answer
+                                    .map(|offered| Rc::new(move |_: &[_], _: &_| offered) as _);
+                                dock.set_add_tab_predicate(predicate, cx);
+                            });
+                        })
+                        .unwrap();
+                });
+                pump_frames(&mut cx, window.into(), 3);
+                let _ = cx.capture_screenshot(window.into());
+                let painted = scene.take();
+                assert!(
+                    !painted.quads.is_empty(),
+                    "the dock must submit a fresh frame"
+                );
+                let quads = painted.quads.into_iter();
+                let icons = painted.icons.into_iter();
+                (
+                    quads
+                        .map(|q| (q.bounds, q.background, q.border_widths, q.border_color))
+                        .collect::<Vec<_>>(),
+                    icons.map(|i| (i.bounds, i.color)).collect::<Vec<_>>(),
+                )
+            };
+            let ordinary = paint(None);
+            assert_eq!(paint(Some(false)), ordinary, "{count} tabs, declined");
+            assert_ne!(paint(Some(true)), ordinary, "{count} tabs, offered");
+            assert_eq!(paint(None), ordinary, "{count} tabs, withdrawn");
+        }
+    }
+}
+
+/// Catches the add button drifting to the far end of the header, or being squeezed, covered or
+/// pushed past the overflow chevron once the tabs no longer fit.
+#[gpui::test]
+fn dock_add_button_follows_the_last_tab_and_stays_whole_when_tabs_scroll(
+    cx: &mut gpui::TestAppContext,
+) {
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        for (count, last_tab, scrolls) in [
+            (2, "add:center:tab-host:1", false),
+            (9, "add:center:tab-host:8", true),
+        ] {
+            let mut probe = AddTabProbe::open(config.clone(), numbered_tabs(count), cx);
+            let gap = probe
+                .cx
+                .update(|_, cx| px(MoonTheme::active_tokens(cx).ui(4.0)));
+            probe.cx.run_until_parked();
+            // Without the button the tabs own all the space up to the chevron.
+            let plain_tabs = probe.bounds("add:center:tabs");
+            let plain_chevron = probe.bounds("add:center:overflow-host");
+            assert_eq!(plain_tabs.right() + gap, plain_chevron.left());
+
+            probe.offer(|_| true);
+            let add = probe.bounds("add:center:add-tab");
+            let tabs = probe.bounds("add:center:tabs");
+            let chevron = probe.bounds("add:center:overflow-host");
+            let first_tab = probe.bounds("add:center:tab-host:0");
+            let last_tab = probe.bounds(last_tab);
+
+            assert_eq!(add.size, chevron.size, "{count} tabs: the chevron's size");
+            assert_eq!(add.center().y, chevron.center().y, "{count} tabs: one line");
+            assert_eq!(
+                add.left(),
+                tabs.right() + gap,
+                "{count} tabs: after the tabs"
+            );
+            assert!(
+                add.right() <= chevron.left(),
+                "{count} tabs: before the chevron"
+            );
+            assert!(
+                chevron.right() <= px(300.0),
+                "{count} tabs: chevron in the window"
+            );
+            assert_eq!(
+                last_tab.right() - first_tab.left() > tabs.size.width,
+                scrolls,
+                "{count} tabs: the case must cover the overflow it names"
+            );
+            if !scrolls {
+                assert_eq!(
+                    add.left(),
+                    last_tab.right() + gap,
+                    "right after the last tab"
+                );
+            }
+            assert_eq!(chevron, plain_chevron, "{count} tabs: the chevron stays");
+            assert_eq!(
+                tabs.left(),
+                plain_tabs.left(),
+                "{count} tabs: the tabs stay"
+            );
+
+            // The narrowest side dock a user can drag to has no room left for the tabs.
+            probe
+                .cx
+                .simulate_resize(size(px(super::DOCK_MIN_SIDE_SIZE), px(240.0)));
+            probe.cx.run_until_parked();
+            let narrow_add = probe.bounds("add:center:add-tab");
+            let narrow_chevron = probe.bounds("add:center:overflow-host");
+            assert_eq!(narrow_add.size, add.size, "{count} tabs: whole when narrow");
+            assert!(
+                narrow_add.right() <= narrow_chevron.left(),
+                "{count} tabs: off the chevron when narrow"
+            );
+        }
+    }
+}
+
+/// Catches a click on the add button that also selects a tab, starts a tab drag or presses
+/// whatever the host has behind the dock, and a request that reports the pointer instead of the
+/// button's lower corner, which would open the host's menu over the button.
+#[gpui::test]
+fn dock_add_button_click_only_requests_a_tab(cx: &mut gpui::TestAppContext) {
+    let mut probe = AddTabProbe::open(MoonThemeConfig::moon_terminal(), numbered_tabs(3), cx);
+    probe.offer(|_| true);
+    let add = probe.bounds("add:center:add-tab");
+    let first_tab = probe.bounds("add:center:tab-host:0");
+
+    probe.cx.simulate_click(add.center(), Modifiers::default());
+    let strip: Vec<SharedString> = vec!["p0".into(), "p1".into(), "p2".into()];
+    assert_eq!(
+        *probe.requests.borrow(),
+        [(strip, point(add.left(), add.bottom()))]
+    );
+
+    // Pressing the button and pulling the pointer over the tabs must not pick a tab up.
+    let left = gpui::MouseButton::Left;
+    let none = Modifiers::default();
+    probe.cx.simulate_mouse_down(add.center(), left, none);
+    probe.cx.simulate_mouse_move(first_tab.center(), left, none);
+    assert!(!probe.cx.update(|_, cx| cx.has_active_drag()));
+    probe.cx.simulate_mouse_up(first_tab.center(), left, none);
+
+    assert_eq!(probe.requests.borrow().len(), 1);
+    assert_eq!(
+        probe.other_events.get(),
+        0,
+        "no selection and no layout edit"
+    );
+    assert_eq!(probe.presses.get(), 0, "the press must end at the button");
+    probe.update(|dock, _, cx| assert_eq!(dock_shape(&dock.center, cx), "tabs[p0,p1,p2]@1"));
+}
+
+/// Catches ignoring the predicate's answer per strip, and showing the button where a tab cannot
+/// be added: over a zoomed panel, in a locked layout, on a floating tile.
+#[gpui::test]
+fn dock_add_button_appears_only_on_offered_editable_strips(cx: &mut gpui::TestAppContext) {
+    let center = DockItem::Split {
+        horizontal: false,
+        items: vec![
+            DockItem::Tabs {
+                items: vec![panel("chart"), panel("depth")],
+                active_ix: 0,
+            },
+            DockItem::Tabs {
+                items: vec![panel("orders"), panel("report")],
+                active_ix: 0,
+            },
+            DockItem::Tiles {
+                items: vec![panel("tile")],
+                metas: Vec::new(),
+            },
+        ],
+        sizes: Vec::new(),
+    };
+    let mut probe = AddTabProbe::open(MoonThemeConfig::moon_terminal(), center, cx);
+    // Every selector the button could be found under, in the order of the split, then the zoom.
+    let shown = |probe: &mut AddTabProbe| {
+        [
+            "add:center:split:0:add-tab",
+            "add:center:split:1:add-tab",
+            "add:center:split:2:tile-panel:0:add-tab",
+            "add:zoom:add-tab",
+        ]
+        .map(|selector| probe.cx.debug_bounds(selector).is_some())
+    };
+    // The selectors above are only evidence while the strips really carry these ids.
+    probe.offer(|_| true);
+    probe.bounds("add:center:split:2:tile-panel:0:tabs");
+    assert_eq!(shown(&mut probe), [true, true, false, false]);
+
+    probe.offer(|names| names.iter().any(|name| name == "orders"));
+    assert_eq!(shown(&mut probe), [false, true, false, false]);
+
+    probe.update(|dock, _, cx| dock.set_layout_editable(false, cx));
+    assert_eq!(shown(&mut probe), [false; 4]);
+
+    probe.update(|dock, window, cx| {
+        dock.set_layout_editable(true, cx);
+        dock.toggle_zoom_panel("orders", window, cx);
+    });
+    probe.bounds("add:zoom:tabs");
+    assert_eq!(shown(&mut probe), [false; 4]);
+}
+
+/// Catches `dock.rs:DockArea::append_panel_to_strip` searching the center only, inserting ahead
+/// of the last tab, or claiming success for a floating tile, which has no strip to append to:
+/// the host would lose the panel its user picked or put it into another strip.
+#[gpui::test]
+fn append_panel_to_strip_reaches_the_clicked_strip_in_any_root(cx: &mut gpui::TestAppContext) {
+    let mut probe = AddTabProbe::open(MoonThemeConfig::moon_terminal(), numbered_tabs(2), cx);
+    probe.update(|dock, window, cx| {
+        dock.bottom = Some((DockItem::Panel(panel("orders")), 100.0, true));
+        dock.left = Some((
+            DockItem::Tiles {
+                items: vec![panel("tile")],
+                metas: Vec::new(),
+            },
+            100.0,
+            true,
+        ));
+        let mut append = |name, strip: &[&'static str], cx: &mut Context<DockArea>| {
+            let strip: Vec<SharedString> = strip.iter().map(|name| (*name).into()).collect();
+            dock.append_panel_to_strip(panel(name), &strip, window, cx)
+        };
+        assert!(append("news", &["orders"], cx));
+        // The first name has left the dock since the click; the next one still finds the strip.
+        assert!(append("assets", &["gone", "orders", "news"], cx));
+        assert!(append("shapes", &["p0", "p1"], cx));
+        assert!(!append("lost", &["gone"], cx));
+        assert!(!append("lost", &["tile"], cx));
+        let bottom = &dock.bottom.as_ref().expect("the bottom root stays").0;
+        assert_eq!(dock_shape(bottom, cx), "tabs[orders,news,assets]@2");
+        assert_eq!(dock_shape(&dock.center, cx), "tabs[p0,p1,shapes]@2");
+    });
+    assert_eq!(
+        probe.other_events.get(),
+        3,
+        "one layout event per added panel"
+    );
 }

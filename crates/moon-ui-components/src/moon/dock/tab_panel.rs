@@ -1,8 +1,10 @@
 //! Rendering implementation for the Moon dock's tab-panel adapter.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Background, BoxShadow, ElementId, Hsla, InteractiveElement as _,
+    App, AppContext as _, Background, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, RenderOnce, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     linear_color_stop, linear_gradient, px, transparent_black,
@@ -13,6 +15,7 @@ use super::{
     close_control_shown, tab_interaction_policy,
 };
 use crate::{
+    ElementExt as _,
     event::InteractiveElementExt as _,
     moon::{
         MOON_ICON_CARET_DOWN, MoonDropdown, MoonMenuItem, MoonSize, MoonTabStrip,
@@ -31,6 +34,9 @@ use crate::{
 const FACET_HEADER_SHEEN_ALPHA: f32 = 0.05;
 /// Alpha of the `overlay` ink at the middle of the fading rule under a faceted header.
 const FACET_HEADER_RULE_ALPHA: f32 = 0.11;
+
+/// Glyph of the add button, resolved against the embedded icon assets.
+const ADD_TAB_ICON: &str = "icons/plus.svg";
 
 /// Height of a dock tab header at the active token scale.
 ///
@@ -191,6 +197,71 @@ pub(super) fn zoom_control(
         ("\u{25A1}", tooltips.zoom_out.clone())
     } else {
         ("\u{25A3}", tooltips.zoom_in.clone())
+    }
+}
+
+impl TabPanel {
+    /// Build the add button when the host offers one for this strip.
+    ///
+    /// Args:
+    ///     cx: Application context used to read the panel names and ask the host predicate.
+    ///
+    /// Returns:
+    ///     The button, or `None` when the layout is locked or the predicate is unset or declines.
+    fn add_tab_button(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let predicate = self
+            .add_tab_predicate
+            .as_ref()
+            .filter(|_| self.layout_editable)?;
+        let names: Vec<SharedString> = self
+            .items
+            .iter()
+            .map(|panel| panel.panel_name(cx))
+            .collect();
+        if !predicate(&names, cx) {
+            return None;
+        }
+        let dock_area = self.dock_area.clone();
+        let debug_selector = format!("{}:add-tab", self.id);
+        // The host opens its menu under the button, so the click reports where the button was
+        // painted rather than where the pointer hit it; a keyboard click has no pointer at all.
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        Some(
+            div()
+                .debug_selector(move || debug_selector)
+                .relative()
+                .flex()
+                .flex_none()
+                // The press ends here: neither the header nor the dock behind it sees it.
+                .occlude()
+                .on_prepaint({
+                    let bounds = bounds.clone();
+                    move |painted, _, _| bounds.set(painted)
+                })
+                .child(
+                    MoonButton::new(format!("{}:add-tab", self.id))
+                        .icon(ADD_TAB_ICON)
+                        .size(MoonButtonSize::Tier(MoonSize::Xs))
+                        .variant(MoonButtonVariant::Ghost)
+                        .when_some(self.panel_control_tooltips.add_tab.clone(), |b, t| {
+                            b.tooltip(t)
+                        })
+                        .on_click(move |_, _, cx| {
+                            if let Some(dock_area) =
+                                dock_area.as_ref().and_then(WeakEntity::upgrade)
+                            {
+                                dock_area.update(cx, |dock, cx| {
+                                    dock.request_add_tab_from_user(
+                                        names.clone(),
+                                        bounds.get().bottom_left(),
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .render(),
+                ),
+        )
     }
 }
 
@@ -579,33 +650,46 @@ impl RenderOnce for TabPanel {
                 tabs_inner = tabs_inner.child(tab_host);
             }
 
+            let tabs_debug_selector = format!("{}:tabs", self.id);
+            let tabs = h_flex()
+                .id(ElementId::from(SharedString::from(format!(
+                    "{}:tabs",
+                    self.id
+                ))))
+                .debug_selector(move || tabs_debug_selector)
+                .min_w_0()
+                .overflow_x_hidden()
+                .child(tabs_inner);
+            header = match self.add_tab_button(cx) {
+                // The tabs take their own width and give it up first, so the button follows the
+                // last tab while they fit and stands still once they scroll. Its cell takes the
+                // leftover space and never shrinks below the button, which keeps the button off
+                // the chevron in a header too narrow for its controls.
+                Some(add_tab) => header
+                    .child(tabs.flex_initial())
+                    .child(div().flex().flex_grow_1().flex_shrink_0().child(add_tab)),
+                None => header.child(tabs.flex_1()),
+            };
+            let overflow_debug_selector = format!("{}:overflow-host", self.id);
             header = header.child(
-                h_flex()
-                    .id(ElementId::from(SharedString::from(format!(
-                        "{}:tabs",
-                        self.id
-                    ))))
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_hidden()
-                    .child(tabs_inner),
+                div()
+                    .debug_selector(move || overflow_debug_selector)
+                    .flex_none()
+                    .child(
+                        MoonDropdown::new(format!("{}:overflow", self.id))
+                            .trigger_icon(MOON_ICON_CARET_DOWN)
+                            .trigger_caret(false)
+                            .trigger_variant(MoonButtonVariant::Ghost)
+                            .trigger_size(MoonButtonSize::Tier(MoonSize::Xs))
+                            .when_some(
+                                self.panel_control_tooltips.overflow.clone(),
+                                |this, tooltip| this.trigger_tooltip(tooltip),
+                            )
+                            .items(overflow_items),
+                    ),
             );
-            header = header.child(
-                div().flex_none().child(
-                    MoonDropdown::new(format!("{}:overflow", self.id))
-                        .trigger_icon(MOON_ICON_CARET_DOWN)
-                        .trigger_caret(false)
-                        .trigger_variant(MoonButtonVariant::Ghost)
-                        .trigger_size(MoonButtonSize::Tier(MoonSize::Xs))
-                        .when_some(
-                            self.panel_control_tooltips.overflow.clone(),
-                            |this, tooltip| this.trigger_tooltip(tooltip),
-                        )
-                        .items(overflow_items),
-                ),
-            );
-            // Leftover space lives inside the tab cluster (`flex_1 min_w_0`); a second `flex_1`
-            // sibling here would steal half the header. Toolbar buttons stay `flex_none` after
+            // Leftover space lives before the chevron, in the tabs or in the add button's cell; a
+            // second growing sibling here would steal half the header. Toolbar buttons stay `flex_none` after
             // the chevron.
             if let Some(panel) = active_panel.as_ref() {
                 let mut tools = h_flex().flex_none().items_center().gap(px(tokens.ui(4.0)));
