@@ -148,6 +148,11 @@ impl MoonTabStrip {
         self
     }
 
+    /// Set the handler that closes a tab, called with the index of the tab to close.
+    ///
+    /// It runs when the user clicks the close control of a closable tab, or presses and releases
+    /// the middle mouse button anywhere on that tab. Neither gesture also runs `on_click`. A tab
+    /// that is not `closable` never calls it.
     pub fn on_close(
         mut self,
         handler: impl Fn(usize, &ClickEvent, &mut Window, &mut App) + 'static,
@@ -384,6 +389,7 @@ fn render_moon_tab(
 
     let mut tab = div()
         .id(("moon-tab", ix))
+        .debug_selector(|| format!("moon-tab:{ix}"))
         .relative()
         .h(px(MoonTabStrip::strip_height(&tokens)))
         .flex()
@@ -428,6 +434,18 @@ fn render_moon_tab(
         });
     }
 
+    if closable && let Some(on_close) = on_close.clone() {
+        // Bound on the tab alone: the close control inside it takes only the left button, so a
+        // middle click there reaches this listener too, and once. Aux clicks also report the
+        // right button, which passes through untouched.
+        tab = tab.on_aux_click(move |event, window, cx| {
+            if event.is_middle_click() {
+                on_close(ix, event, window, cx);
+                cx.stop_propagation();
+            }
+        });
+    }
+
     if let Some(badge) = item.badge {
         tab = tab.child(
             MoonBadge::new(badge)
@@ -454,6 +472,7 @@ fn render_moon_tab(
         tab = tab.child(
             div()
                 .id(("moon-tab-close", ix))
+                .debug_selector(|| format!("moon-tab-close:{ix}"))
                 .w(px(tokens.ui(16.0)))
                 .h(px(tokens.ui(16.0)))
                 .flex()
