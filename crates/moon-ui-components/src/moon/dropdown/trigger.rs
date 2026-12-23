@@ -472,7 +472,8 @@ impl MoonDropdown {
     /// Args:
     ///     cx: Application context used for active-theme text measurement.
     ///     label: Complete external trigger label without a caret.
-    ///     size: MoonButton size used by the external trigger.
+    ///     size: MoonButton size used by the external trigger; a tier buttons do not support is
+    ///         measured at the tier they render it at.
     ///     min_width: Minimum width at the configured font reference size.
     ///     max_width: Maximum width at the configured font reference size.
     ///
@@ -486,7 +487,7 @@ impl MoonDropdown {
         max_width: f32,
     ) -> (SharedString, f32) {
         let tokens = MoonTheme::active_tokens(cx);
-        let (font_size, _, _) = button_text_metrics(size);
+        let (font_size, _, _) = button_text_metrics(size.snapped());
         let (label, width) = fit_dropdown_trigger_label(
             label,
             DROPDOWN_CARET,
@@ -513,9 +514,9 @@ impl MoonDropdown {
     /// Returns:
     ///     The rendered MoonButton trigger.
     fn render_trigger(&self, cx: &App) -> impl IntoElement {
-        let trigger_size = self
-            .trigger_size
-            .unwrap_or_else(|| MoonButtonSize::density(cx));
+        let tokens = MoonTheme::active_tokens(cx);
+        // Resolve as `MoonButton` does, so the label is measured at the tier it is drawn at.
+        let trigger_size = resolve_button_size(self.trigger_size, &tokens);
         let trigger_id = SharedString::from(format!("{}:trigger", self.id));
         let mut trigger = MoonButton::new(trigger_id)
             .variant(self.trigger_variant)
@@ -527,7 +528,6 @@ impl MoonDropdown {
         }
 
         let (font_size, _, _) = button_text_metrics(trigger_size);
-        let tokens = MoonTheme::active_tokens(cx);
         let caret_end = self.trigger_caret && self.trigger_caret_end && self.segments.is_empty();
         let mut reserved_content_width = self.trigger_leading_icon.map_or(0.0, |_| {
             button_leading_icon_reservation(trigger_size, &tokens)
