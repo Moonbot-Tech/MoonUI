@@ -155,8 +155,8 @@ impl gpui::Render for StandaloneTabHarness {
     }
 }
 
-/// Panel with an element title and no inline text.
-struct CustomTitlePanel;
+/// Panel with a separate overflow title and a configurable inline label.
+struct CustomTitlePanel(&'static str);
 
 impl EventEmitter<PanelEvent> for CustomTitlePanel {}
 
@@ -173,9 +173,9 @@ impl Panel for CustomTitlePanel {
         "custom"
     }
 
-    /// Suppress the dock's inline label while the custom title is in use.
+    /// Return the inline label, including an explicit empty override.
     fn tab_name(&self, _cx: &gpui::App) -> Option<SharedString> {
-        Some("".into())
+        Some(self.0.into())
     }
 
     /// Provide a readable name for the checked row in the menu.
@@ -279,7 +279,7 @@ fn dock_overflow_shows_custom_and_default_labels_only_where_expected() {
         app.update(crate::init);
         app.update(|cx| MoonTheme::install_config(config, cx));
         let mut window = app.open_window(|_, cx| StandaloneTabHarness {
-            first: Rc::new(cx.new(|_| CustomTitlePanel)),
+            first: Rc::new(cx.new(|_| CustomTitlePanel(""))),
             second: tracking_panel("Notes", Rc::default(), cx),
         });
         window.draw();
@@ -2284,6 +2284,52 @@ fn pump_frames(cx: &mut HeadlessAppContext, window: AnyWindowHandle, frames: usi
         .expect("headless frame must draw");
         cx.run_until_parked();
     }
+}
+
+/// Unconditionally underlining the selected tab leaves an accent mark under empty padding.
+/// A labeled tab must still paint both fading ends of its underline.
+#[test]
+fn dock_selected_tab_omits_the_underline_for_an_empty_label() {
+    let counts = [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ]
+    .map(|config| {
+        let scene = Rc::new(RefCell::new(RecordedScene::default()));
+        let recorded = scene.clone();
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(NoopTextSystem::new()),
+            Arc::new(()),
+            move || Some(Box::new(SkinSceneRecorder(recorded.clone()))),
+        );
+        cx.update(crate::init);
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        let accent = cx.update(|cx| MoonPalette::active(cx).accent);
+        let fades = [(0.0, 1.0), (1.0, 0.0)].map(|(start, end)| {
+            linear_gradient(
+                90.0,
+                linear_color_stop(rgba_from(accent, start), 0.0),
+                linear_color_stop(rgba_from(accent, end), 1.0),
+            )
+        });
+        ["", "Summary"].map(|label| {
+            let window = cx
+                .open_window(size(px(480.0), px(240.0)), |_, cx| {
+                    let first = Rc::new(cx.new(|_| CustomTitlePanel(label)));
+                    cx.new(|_| StandaloneTabHarness {
+                        first,
+                        second: panel("Notes"),
+                    })
+                })
+                .unwrap();
+            pump_frames(&mut cx, window.into(), 2);
+            let _ = cx.capture_screenshot(window.into());
+            let quads = std::mem::take(&mut scene.borrow_mut().quads);
+            assert!(!quads.is_empty(), "the dock must submit a fresh frame");
+            fades.map(|fade| quads.iter().filter(|q| q.background == fade).count())
+        })
+    });
+    assert_eq!(counts, [[[0, 0], [1, 1]]; 2]);
 }
 
 /// Catches adding a fill or a trailing border to a pinned tab, which makes the inactive
