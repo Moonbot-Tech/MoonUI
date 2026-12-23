@@ -5,7 +5,7 @@ use gpui::*;
 use super::{
     button::{
         MoonButton, MoonButtonIconSlot, MoonButtonSegment, MoonButtonSize, MoonButtonVariant,
-        button_leading_icon_reservation, button_text_metrics,
+        button_leading_icon_reservation, button_text_metrics, resolve_button_size,
     },
     foundation::{MoonClickHandler, MoonSelectHandler, MoonSize, selected_background},
     icons::{MOON_ICON_CHECK, moon_icon},

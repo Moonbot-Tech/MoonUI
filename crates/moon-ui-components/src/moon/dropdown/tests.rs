@@ -2213,3 +2213,36 @@ fn dropdown_trigger_defaults_follow_density_and_preserve_fixed_tiers(
         );
     }
 }
+
+/// Catches `dropdown/trigger.rs` measuring a trigger at the tier the caller passed instead of the
+/// tier the button renders: an `Xl` or `Xxl` trigger draws as `Lg` but is laid out too wide, with
+/// or without a leading icon, and its fitted label is cut too early.
+#[gpui::test]
+fn trigger_above_the_largest_button_tier_is_measured_as_that_tier(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    let mut results = Vec::new();
+    for tier in [MoonSize::Lg, MoonSize::Xl, MoonSize::Xxl] {
+        let fitted = cx.update(|cx| {
+            MoonDropdown::fitted_trigger_label(
+                cx,
+                "Settings overview",
+                MoonButtonSize::Tier(tier),
+                40.0,
+                180.0,
+            )
+        });
+        let build = move || {
+            MoonDropdown::new("trigger-tier-snap")
+                .label("Settings overview")
+                .fit_trigger_width(40.0, 400.0)
+                .trigger_size(MoonButtonSize::Tier(tier))
+        };
+        let plain = laid_out_trigger_bounds(cx, build);
+        let with_icon = laid_out_trigger_bounds(cx, move || {
+            build().trigger_leading_icon(MoonButtonIconSlot::new("icons/settings.svg"))
+        });
+        results.push((fitted, plain.size, with_icon.size));
+    }
+    assert_eq!(results[0], results[1], "Xl renders as Lg");
+    assert_eq!(results[0], results[2], "Xxl renders as Lg");
+}
