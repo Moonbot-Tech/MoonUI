@@ -105,6 +105,115 @@ git_optional = { git = "https://example.invalid/git-optional" }
     }
 }
 
+/// Rewrite `manifest` as the `gpui_web` crate, with `wasm_thread` defined by the workspace as a
+/// git-only dependency, and return the parsed result.
+fn transform_with_git_only_wasm_thread(manifest: &str) -> DocumentMut {
+    let crate_dir = tempfile::tempdir().expect("crate tempdir");
+    let cargo_toml = crate_dir.path().join("Cargo.toml");
+    std::fs::write(&cargo_toml, manifest).expect("write fixture manifest");
+    let workspace_deps = WorkspaceDependencies::from([(
+        "wasm_thread".to_string(),
+        dependency_item(r#"dep = { git = "https://example.invalid/wasm_thread" }"#),
+    )]);
+
+    transform_cargo_toml(
+        crate_dir.path(),
+        Path::new("unused-output"),
+        "gpui_web",
+        &workspace_deps,
+        "v0.185.0",
+        true,
+    )
+    .expect("transform fixture manifest");
+
+    std::fs::read_to_string(&cargo_toml)
+        .expect("read rewritten manifest")
+        .parse()
+        .expect("parse rewritten manifest")
+}
+
+/// Return the string entries of one `[features]` array.
+fn feature_entries<'a>(doc: &'a DocumentMut, feature: &str) -> Vec<&'a str> {
+    doc["features"][feature]
+        .as_array()
+        .expect("feature array")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect()
+}
+
+/// Catches matching only the bare `name` and `name/feature` entries when a removed optional
+/// dependency is cleaned out of `[features]`.
+///
+/// The fixture is the shape Zed's web backend uses: a git-only optional `wasm_thread` enabled by
+/// `dep:wasm_thread`. The transform drops that dependency because it has no crates.io version.
+/// Cargo's features reference also lets a feature name an optional dependency as `name/feature`
+/// and `name?/feature`. Each one left behind makes Cargo reject the generated manifest, so all
+/// must go. Entries for `wasm_thread_pool`, a different dependency, stay.
+#[test]
+fn every_feature_reference_to_a_removed_optional_is_dropped() {
+    let doc = transform_with_git_only_wasm_thread(
+        r#"[package]
+name = "gpui_web"
+
+[features]
+default = ["multithreaded"]
+multithreaded = ["dep:wasm_thread", "dep:wasm_thread_pool"]
+modules = ["wasm_thread?/es_modules", "wasm_thread_pool?/es_modules"]
+strong = ["wasm_thread/es_modules", "wasm_thread_pool/es_modules"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm_thread = { workspace = true, optional = true }
+wasm_thread_pool = { version = "1", optional = true }
+"#,
+    );
+
+    assert_eq!(feature_entries(&doc, "default"), ["multithreaded"]);
+    assert_eq!(
+        feature_entries(&doc, "multithreaded"),
+        ["dep:wasm_thread_pool"]
+    );
+    assert_eq!(
+        feature_entries(&doc, "modules"),
+        ["wasm_thread_pool?/es_modules"]
+    );
+    assert_eq!(
+        feature_entries(&doc, "strong"),
+        ["wasm_thread_pool/es_modules"]
+    );
+}
+
+/// Catches cleaning `[features]` of a dependency that only one target table lost.
+///
+/// The Windows declaration inherits the git-only workspace definition and is removed; the Unix
+/// one is written out in the member and stays optional. `dep:wasm_thread` is then still a valid
+/// entry, and dropping it would silently turn the feature off on Unix.
+#[test]
+fn feature_references_stay_while_another_target_declares_the_optional() {
+    let doc = transform_with_git_only_wasm_thread(
+        r#"[package]
+name = "gpui_web"
+
+[features]
+threads = ["dep:wasm_thread"]
+
+[target.'cfg(windows)'.dependencies]
+wasm_thread = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+wasm_thread = { git = "https://example.invalid/wasm_thread", optional = true }
+"#,
+    );
+
+    assert!(
+        doc["target"]["cfg(windows)"]["dependencies"]
+            .get("wasm_thread")
+            .is_none(),
+        "the git-only inherited declaration must be removed"
+    );
+    assert_eq!(feature_entries(&doc, "threads"), ["dep:wasm_thread"]);
+}
+
 /// Parse one `name = <value>` line and return its value item.
 fn dependency_item(line: &str) -> Item {
     let doc: DocumentMut = line.parse().expect("parse dependency line");
