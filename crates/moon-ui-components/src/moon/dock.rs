@@ -132,7 +132,23 @@ pub enum DockEvent {
         panel_name: SharedString,
         position: Point<Pixels>,
     },
+    /// The add button after the last tab of a strip was clicked.
+    ///
+    /// The dock adds nothing itself: the host opens its own menu of panels at `position`, the
+    /// button's bottom-left corner in window coordinates, and may hand its choice to
+    /// [`DockArea::append_panel_to_strip`] together with `panels`, the strip's panel names in
+    /// tab order. Emitted only where the predicate of [`DockArea::set_add_tab_predicate`]
+    /// offers the button.
+    AddTabRequested {
+        panels: Vec<SharedString>,
+        position: Point<Pixels>,
+    },
 }
+
+/// Decides whether a tab strip offers the add button, from its panel names in tab order.
+///
+/// It runs every time a strip renders, so it must be cheap.
+pub type DockAddTabPredicate = Rc<dyn Fn(&[SharedString], &App) -> bool>;
 
 pub enum PanelEvent {
     LayoutChanged,
@@ -212,6 +228,8 @@ pub struct DockPanelControlTooltips {
     pub close: Option<SharedString>,
     /// The tab-overflow chevron that precedes the three controls.
     pub overflow: Option<SharedString>,
+    /// The add button after the last tab, shown where [`DockArea::set_add_tab_predicate`] asks.
+    pub add_tab: Option<SharedString>,
 }
 
 #[derive(IntoElement)]
@@ -233,6 +251,8 @@ pub struct TabPanel {
     close_allowed: bool,
     pinned_leading_panels: Vec<SharedString>,
     panel_control_tooltips: DockPanelControlTooltips,
+    /// Decides whether this strip offers the add button; `None` never does.
+    add_tab_predicate: Option<DockAddTabPredicate>,
     /// Whether a floating tile hosts this tab group and draws its surface. Read only under the
     /// Facet skin, where the tile carries the fill, the edge and the shadow of the group.
     floating: bool,
@@ -258,6 +278,7 @@ impl TabPanel {
             close_allowed: true,
             pinned_leading_panels: Vec::new(),
             panel_control_tooltips: DockPanelControlTooltips::default(),
+            add_tab_predicate: None,
             floating: false,
         }
     }
@@ -319,6 +340,12 @@ impl TabPanel {
     /// Set the host-supplied tooltips for this tab group's built-in header controls.
     pub fn panel_control_tooltips(mut self, tooltips: DockPanelControlTooltips) -> Self {
         self.panel_control_tooltips = tooltips;
+        self
+    }
+
+    /// Set the predicate that decides whether this strip offers the add button.
+    fn add_tab_predicate(mut self, predicate: Option<DockAddTabPredicate>) -> Self {
+        self.add_tab_predicate = predicate;
         self
     }
 
@@ -830,6 +857,8 @@ pub struct DockArea {
     pinned_leading_panels: Vec<SharedString>,
     /// Host-supplied tooltips for every TabPanel's built-in header controls.
     panel_control_tooltips: DockPanelControlTooltips,
+    /// Host predicate choosing the tab strips that offer an add button; `None` offers none.
+    add_tab_predicate: Option<DockAddTabPredicate>,
 }
 
 impl EventEmitter<DockEvent> for DockArea {}
@@ -867,6 +896,7 @@ impl DockArea {
             close_allowed: true,
             pinned_leading_panels: Vec::new(),
             panel_control_tooltips: DockPanelControlTooltips::default(),
+            add_tab_predicate: None,
         }
     }
 
@@ -898,6 +928,7 @@ impl DockArea {
             close_allowed: true,
             pinned_leading_panels: Vec::new(),
             panel_control_tooltips: DockPanelControlTooltips::default(),
+            add_tab_predicate: None,
         }
     }
 
@@ -944,6 +975,7 @@ impl DockArea {
             close_allowed: true,
             pinned_leading_panels: Vec::new(),
             panel_control_tooltips: DockPanelControlTooltips::default(),
+            add_tab_predicate: None,
         }
     }
 
@@ -1205,6 +1237,37 @@ impl DockArea {
         cx.notify();
     }
 
+    /// Choose the tab strips that offer an add button right after their last tab.
+    ///
+    /// A click on the button emits [`DockEvent::AddTabRequested`]. A zoomed panel, a floating
+    /// tile, a strip whose header is hidden and a dock whose layout is not editable never show
+    /// it, whatever the predicate answers.
+    ///
+    /// Args:
+    ///     predicate: Asked with the panel names of each rendered strip; `None`, the default,
+    ///         removes the button everywhere.
+    ///     cx: Dock context used to request a repaint.
+    pub fn set_add_tab_predicate(
+        &mut self,
+        predicate: Option<DockAddTabPredicate>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_tab_predicate = predicate;
+        cx.notify();
+    }
+
+    /// Emit an add request only while layout editing remains enabled.
+    fn request_add_tab_from_user(
+        &self,
+        panels: Vec<SharedString>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout_editable {
+            cx.emit(DockEvent::AddTabRequested { panels, position });
+        }
+    }
+
     /// Emit a detach request only if both layout editing and detachment remain enabled.
     fn request_detach_from_user(&self, panel_name: SharedString, cx: &mut Context<Self>) {
         if self.layout_editable && self.detach_allowed {
@@ -1329,6 +1392,47 @@ impl DockArea {
             cx.notify();
         }
         ok
+    }
+
+    /// Append `panel` after the last tab of the strip that holds one of `strip_panels`, in any
+    /// dock root, and bring it to the front.
+    ///
+    /// Unlike [`Self::insert_panel_into_home_tabs`], which looks in the center only, this
+    /// reaches the side and bottom roots too, so it can answer every
+    /// [`DockEvent::AddTabRequested`]. A slot holding a lone panel becomes a strip of two.
+    /// Success runs the addition lifecycle callback, emits one [`DockEvent::LayoutChanged`], and
+    /// requests a repaint.
+    ///
+    /// Args:
+    ///     panel: Panel to append; the caller ensures the dock does not hold it yet.
+    ///     strip_panels: Names of the strip's panels; the first one still docked in a strip
+    ///         locates it.
+    ///     window: Window used for the addition lifecycle callback.
+    ///     cx: Dock context used to emit the layout event and request a repaint.
+    ///
+    /// Returns:
+    ///     Whether a strip was found; `false` leaves the layout untouched.
+    pub fn append_panel_to_strip(
+        &mut self,
+        panel: Rc<dyn PanelView>,
+        strip_panels: &[SharedString],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(location) = strip_panels
+            .iter()
+            .filter_map(|name| self.panel_location(name, cx))
+            .find(|location| !matches!(location.slot, DockPanelSlot::Tile(_)))
+        else {
+            return false;
+        };
+        if !self.insert_panel_into_tabs(location.root, &location.path, usize::MAX, panel.clone()) {
+            return false;
+        }
+        panel.on_added_to(cx.entity().downgrade(), window, cx);
+        cx.emit(DockEvent::LayoutChanged);
+        cx.notify();
+        true
     }
 
     /// Restore `panel` back BESIDE its former split neighbours (side-by-side / stacked), instead
@@ -3101,6 +3205,7 @@ impl DockArea {
                         .close_allowed(self.close_allowed)
                         .pinned_leading_panels(self.pinned_leading_panels.clone())
                         .panel_control_tooltips(self.panel_control_tooltips.clone())
+                        .add_tab_predicate(self.add_tab_predicate.clone())
                         .background_policy(self.tab_background_policy)
                         .content_background_policy(
                             self.content_background_policy
@@ -3124,6 +3229,7 @@ impl DockArea {
                         .close_allowed(self.close_allowed)
                         .pinned_leading_panels(self.pinned_leading_panels.clone())
                         .panel_control_tooltips(self.panel_control_tooltips.clone())
+                        .add_tab_predicate(self.add_tab_predicate.clone())
                         .background_policy(self.tab_background_policy)
                         .when_some(self.content_background_policy, |this, policy| {
                             this.content_background_policy(policy)

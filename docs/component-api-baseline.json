@@ -1383,6 +1383,10 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/dock.rs",
+      "signature": "pub fn append_panel_to_strip( &mut self, panel: Rc<dyn PanelView>, strip_panels: &[SharedString], window: &mut Window, cx: &mut Context<Self>, ) -> bool"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/dock.rs",
       "signature": "pub fn apply_named_layout( &mut self, layout: &DockNamedLayout, additional_panels: Vec<Rc<dyn PanelView>>, window: &mut Window, cx: &mut Context<Self>, ) -> bool"
     },
     {
@@ -1500,6 +1504,10 @@
     {
       "file": "crates/moon-ui-components/src/moon/dock.rs",
       "signature": "pub fn remove_panel_by_name( &mut self, panel_name: &str, window: &mut Window, cx: &mut Context<Self>, ) -> bool"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/dock.rs",
+      "signature": "pub fn set_add_tab_predicate( &mut self, predicate: Option<DockAddTabPredicate>, cx: &mut Context<Self>, )"
     },
     {
       "file": "crates/moon-ui-components/src/moon/dock.rs",
@@ -1656,6 +1664,10 @@
     {
       "file": "crates/moon-ui-components/src/moon/dock.rs",
       "signature": "pub struct TileMeta"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/dock.rs",
+      "signature": "pub type DockAddTabPredicate = Rc<dyn Fn(&[SharedString], &App) -> bool>;"
     },
     {
       "file": "crates/moon-ui-components/src/moon/dropdown.rs",
@@ -2623,7 +2635,7 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/mod.rs",
-      "signature": "pub use dock::{ DockArea, DockAreaState, DockEvent, DockItem, DockPanelControlTooltips, DockPlacement, DockSplitPlacement, MoonDockPanel, Panel, PanelEvent, PanelInfo, PanelState, PanelView, TabPanel, register_panel, };"
+      "signature": "pub use dock::{ DockAddTabPredicate, DockArea, DockAreaState, DockEvent, DockItem, DockPanelControlTooltips, DockPlacement, DockSplitPlacement, MoonDockPanel, Panel, PanelEvent, PanelInfo, PanelState, PanelView, TabPanel, register_panel, };"
     },
     {
       "file": "crates/moon-ui-components/src/moon/mod.rs",
