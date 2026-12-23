@@ -71,7 +71,10 @@ pub struct TextViewState {
     format: TextViewFormat,
     text: String,
     parsed_error: Option<SharedString>,
-    tx: Sender<UpdateOptions>,
+    /// Counts full replaces, so an append result computed for replaced text is recognized
+    /// and dropped.
+    generation: usize,
+    tx: Sender<ParseRequest>,
     _parse_task: Task<()>,
     _receive_task: Task<()>,
 }
@@ -92,13 +95,17 @@ impl TextViewState {
         let focus_handle = cx.focus_handle();
         let entity_id = cx.entity_id();
 
-        let (tx, rx) = unbounded::<UpdateOptions>();
-        let (tx_result, rx_result) = unbounded::<Result<ParsedContent, SharedString>>();
+        let (tx, rx) = unbounded::<ParseRequest>();
+        let (tx_result, rx_result) = unbounded::<AppendResult>();
         let _receive_task = cx.spawn({
             async move |weak_self, cx| {
-                while let Ok(parsed_result) = rx_result.recv().await {
+                while let Ok(AppendResult { generation, result }) = rx_result.recv().await {
                     _ = weak_self.update(cx, |state, cx| {
-                        match parsed_result {
+                        // The text was replaced while this append was being parsed.
+                        if generation != state.generation {
+                            return;
+                        }
+                        match result {
                             Ok(content) => {
                                 state.parsed_content = content;
                                 state.parsed_error = None;
@@ -119,7 +126,7 @@ impl TextViewState {
             }
         });
 
-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result, cx));
+        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
 
         let mut this = Self {
             focus_handle,
@@ -142,6 +149,7 @@ impl TextViewState {
             parsed_content: Default::default(),
             format,
             parsed_error: None,
+            generation: 0,
             text: text.to_string(),
             tx,
             _parse_task,
@@ -217,6 +225,10 @@ impl TextViewState {
         self.parsed_content.document.selected_text()
     }
 
+    /// Parse `text` as the whole content, or as a chunk added to it when `append` is set.
+    ///
+    /// A replace is applied before this returns and becomes the document later appends extend;
+    /// an append is parsed in the background and applied when its result arrives.
     fn increment_update(&mut self, text: &str, append: bool, cx: &mut Context<Self>) {
         let update_options = UpdateOptions {
             append,
@@ -234,23 +246,39 @@ impl TextViewState {
         // thumb jitters. Streaming appends stay async to avoid re-parsing the
         // whole document on every chunk.
         if !append {
-            match parse_content(self.format, ParsedContent::default(), &update_options) {
+            self.generation += 1;
+            let base = match parse_content(self.format, ParsedContent::default(), &update_options) {
                 Ok(content) => {
-                    self.parsed_content = content;
+                    self.parsed_content = content.clone();
                     self.parsed_error = None;
                     if !self.is_selecting {
                         self.reset_selection();
                     }
+                    content
                 }
                 Err(err) => {
                     self.parsed_error = Some(err);
+                    // Without blocks the next append parses this text again as a whole.
+                    ParsedContent {
+                        document: ParsedDocument {
+                            source: update_options.pending_text.into(),
+                            blocks: Vec::new(),
+                        },
+                        ..Default::default()
+                    }
                 }
-            }
+            };
+            // The background parser appends to its own copy of the document, so it has to
+            // learn about a replace it did not parse.
+            _ = self.tx.try_send(ParseRequest::Rebase {
+                generation: self.generation,
+                content: Box::new(base),
+            });
             cx.notify();
             return;
         }
 
-        _ = self.tx.try_send(update_options);
+        _ = self.tx.try_send(ParseRequest::Append(update_options));
     }
 
     /// Save bounds and unselect if bounds changed.
@@ -458,31 +486,43 @@ pub(crate) struct ParsedContent {
     pub(crate) node_cx: node::NodeContext,
 }
 
+/// A message to the background parser; messages are handled in the order they were sent.
+enum ParseRequest {
+    /// Replace the document that appends extend. Emits no result: the view already shows it.
+    Rebase {
+        generation: usize,
+        content: Box<ParsedContent>,
+    },
+    /// Parse a chunk onto the current document and emit an [`AppendResult`].
+    Append(UpdateOptions),
+}
+
+/// The outcome of one append, tagged with the replace generation it was built on.
+struct AppendResult {
+    generation: usize,
+    result: Result<ParsedContent, SharedString>,
+}
+
+/// The background parser: applies [`ParseRequest`]s to its own copy of the document.
 struct UpdateFuture {
     format: TextViewFormat,
     content: ParsedContent,
-    options: UpdateOptions,
-    pending_text: String,
-    rx: Pin<Box<Receiver<UpdateOptions>>>,
-    tx_result: Sender<Result<ParsedContent, SharedString>>,
+    generation: usize,
+    rx: Pin<Box<Receiver<ParseRequest>>>,
+    tx_result: Sender<AppendResult>,
 }
 
 impl UpdateFuture {
+    /// Create a parser with an empty document that reads `rx` and reports appends to `tx_result`.
     fn new(
         format: TextViewFormat,
-        rx: Receiver<UpdateOptions>,
-        tx_result: Sender<Result<ParsedContent, SharedString>>,
-        cx: &App,
+        rx: Receiver<ParseRequest>,
+        tx_result: Sender<AppendResult>,
     ) -> Self {
         Self {
             format,
             content: Default::default(),
-            pending_text: String::new(),
-            options: UpdateOptions {
-                append: false,
-                pending_text: String::new(),
-                highlight_theme: cx.theme().highlight_theme.clone(),
-            },
+            generation: 0,
             rx: Box::pin(rx),
             tx_result,
         }
@@ -492,29 +532,27 @@ impl UpdateFuture {
 impl Future for UpdateFuture {
     type Output = ();
 
+    /// Handle every queued request; completes when the view drops its sender.
     fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         loop {
             match self.rx.as_mut().poll_next(cx) {
-                Poll::Ready(Some(options)) => {
-                    if options.append {
-                        self.pending_text.push_str(options.pending_text.as_str());
-                    } else {
-                        self.pending_text = options.pending_text.clone();
-                    }
-                    self.options = options;
-
+                Poll::Ready(Some(ParseRequest::Rebase {
+                    generation,
+                    content,
+                })) => {
+                    self.generation = generation;
+                    self.content = *content;
+                }
+                Poll::Ready(Some(ParseRequest::Append(options))) => {
                     // Process immediately without debounce
-                    let pending_text = std::mem::take(&mut self.pending_text);
-                    let options = UpdateOptions {
-                        pending_text,
-                        ..self.options.clone()
-                    };
-                    let res = parse_content(self.format, self.content.clone(), &options);
-                    if let Ok(content) = &res {
+                    let result = parse_content(self.format, self.content.clone(), &options);
+                    if let Ok(content) = &result {
                         self.content = content.clone();
                     }
-                    _ = self.tx_result.try_send(res);
-                    continue;
+                    _ = self.tx_result.try_send(AppendResult {
+                        generation: self.generation,
+                        result,
+                    });
                 }
                 Poll::Ready(None) => return Poll::Ready(()),
                 Poll::Pending => return Poll::Pending,
@@ -523,13 +561,17 @@ impl Future for UpdateFuture {
     }
 }
 
-#[derive(Clone)]
 struct UpdateOptions {
     pending_text: String,
     append: bool,
     highlight_theme: std::sync::Arc<HighlightTheme>,
 }
 
+/// Parse `options.pending_text` into `content`, replacing it or, with `options.append`,
+/// extending it.
+///
+/// An append parses the last block again together with the new text, because the chunk may
+/// continue that block. Returns the parser's error message when the text cannot be parsed.
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -539,18 +581,23 @@ fn parse_content(
         ..NodeContext::default()
     };
 
-    let mut source = String::new();
-    if options.append
-        && let Some(last_block) = content.document.blocks.pop()
-        && let Some(span) = last_block.span()
-    {
-        node_cx.offset = span.start;
-        let last_source = &content.document.source[span.start..];
-        source.push_str(last_source);
-        source.push_str(&options.pending_text);
+    // Where the text to parse again starts in the current source.
+    let reparse_start = if options.append {
+        match content.document.blocks.pop() {
+            Some(last_block) => last_block.span().map(|span| span.start),
+            // Text without blocks (blank lines) still counts towards the block spans.
+            None => Some(0),
+        }
     } else {
-        source = options.pending_text.to_string();
+        None
+    };
+
+    let mut source = String::new();
+    if let Some(start) = reparse_start {
+        node_cx.offset = start;
+        source.push_str(&content.document.source[start..]);
     }
+    source.push_str(&options.pending_text);
 
     let new_document = match format {
         TextViewFormat::Markdown => {
@@ -601,6 +648,68 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.text.as_str(), "");
             assert_eq!(state.source().as_str(), "");
+        });
+    }
+
+    /// Catches an append that starts from the background parser's own stale document instead of
+    /// the text already shown: the initial or replaced content would vanish on the first chunk.
+    #[gpui::test]
+    fn push_str_keeps_initial_and_replaced_text(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("hello", cx)));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| state.push_str(" world", cx));
+        cx.run_until_parked();
+        let after_initial = state.read_with(cx, |state, _| state.source().to_string());
+
+        state.update(cx, |state, cx| state.set_text("fresh", cx));
+        state.update(cx, |state, cx| state.push_str(" start", cx));
+        cx.run_until_parked();
+        let after_replace = state.read_with(cx, |state, _| state.source().to_string());
+
+        assert_eq!(
+            [after_initial.as_str(), after_replace.as_str()],
+            ["hello world", "fresh start"]
+        );
+    }
+
+    /// Catches applying an append result that was still in flight when `set_text` ran: the view
+    /// would jump back from the replacement to the text it replaced.
+    #[gpui::test]
+    fn set_text_drops_an_append_still_in_flight(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("old", cx)));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.push_str(" chunk", cx);
+            state.set_text("fresh", cx);
+        });
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "fresh");
+        });
+    }
+
+    /// Catches parsing the first chunk apart from leading blank text that produced no block: the
+    /// block spans would miss that prefix, and the next chunk would repeat an earlier paragraph.
+    #[gpui::test]
+    fn push_str_after_blank_text_does_not_repeat_blocks(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("\n\n\n\n", cx)));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.push_str("a\n\nb", cx);
+            state.push_str("c", cx);
+        });
+        cx.run_until_parked();
+
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "\n\n\n\na\n\nbc");
+            assert_eq!(state.parsed_content.document.to_markdown(), "a\n\nbc");
         });
     }
 
