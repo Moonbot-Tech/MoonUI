@@ -423,7 +423,7 @@ impl RenderOnce for TabPanel {
                 let tab_suffix = (!selected)
                     .then(|| panel.title_suffix(window, cx))
                     .flatten();
-                let has_tab_content = !tab_label.is_empty() || tab_suffix.is_some();
+                let show_underline = selected && !tab_label.is_empty();
                 // Match the top MoonTabStrip: a mono tab with an amber bottom underline instead of
                 // a panel-colored active background, its height enforced by construction through
                 // MoonTabStrip::strip_height rather than a hand-copied expression. Drag, drop, and
@@ -498,7 +498,7 @@ impl RenderOnce for TabPanel {
                             cx.stop_propagation();
                         }
                     });
-                if selected && has_tab_content {
+                if show_underline {
                     // Reuse the exact palette-backed underline from the top tab strip.
                     tab_host = tab_host.child(crate::moon::tab::moon_active_tab_underline_scaled(
                         p,
