@@ -322,3 +322,6 @@ impl RenderOnce for MoonText {
         element
     }
 }
+
+#[cfg(test)]
+mod tests;
