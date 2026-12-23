@@ -197,6 +197,7 @@ pub(super) fn zoom_control(
 impl RenderOnce for TabPanel {
     /// Render the tab group and synchronize edge-triggered panel activation notifications.
     ///
+    /// An empty tab remains a drag handle but has no title to underline.
     /// Under the Flat skin the group is a bordered box with a filled header and a filled body.
     /// Under the Facet skin it is drawn as [`PanelFacet`] resolves it.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -422,6 +423,7 @@ impl RenderOnce for TabPanel {
                 let tab_suffix = (!selected)
                     .then(|| panel.title_suffix(window, cx))
                     .flatten();
+                let show_underline = selected && !tab_label.is_empty();
                 // Match the top MoonTabStrip: a mono tab with an amber bottom underline instead of
                 // a panel-colored active background, its height enforced by construction through
                 // MoonTabStrip::strip_height rather than a hand-copied expression. Drag, drop, and
@@ -496,7 +498,7 @@ impl RenderOnce for TabPanel {
                             cx.stop_propagation();
                         }
                     });
-                if selected {
+                if show_underline {
                     // Reuse the exact palette-backed underline from the top tab strip.
                     tab_host = tab_host.child(crate::moon::tab::moon_active_tab_underline_scaled(
                         p,
