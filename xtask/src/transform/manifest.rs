@@ -92,9 +92,12 @@ pub(super) fn transform_cargo_toml(
         &mut removed_optionals,
     )?;
 
-    // Clean up [features] entries that referenced removed optional deps
+    // Clean up [features] entries that referenced removed optional deps. A dep removed from one
+    // table may stay optional in another target's table, and its entries are then still valid.
     for dep_name in &removed_optionals {
-        super::remove_dep_from_features(&mut doc, dep_name);
+        if !declares_optional_dependency(&doc, dep_name) {
+            super::remove_dep_from_features(&mut doc, dep_name);
+        }
     }
 
     // Remove inspector feature from gpui_macros and gpui
@@ -494,7 +497,10 @@ fn resolve_workspace_dep(workspace_def: &Item, usage: &Item) -> Result<Option<It
 }
 
 /// Remove all references to a dep from the `[features]` section.
-/// Handles both bare `"dep_name"` activations and `"dep_name/feature"` entries.
+///
+/// Cargo names an optional dependency in four ways, and every one of them goes: `"dep_name"`,
+/// `"dep:dep_name"`, `"dep_name/feature"` and the weak `"dep_name?/feature"`. One left behind
+/// makes Cargo reject the manifest, because the feature then names a missing dependency.
 pub(crate) fn remove_dep_from_features(doc: &mut DocumentMut, dep_name: &str) {
     // Phase 1: collect which features need a new array
     let mut modifications: Vec<(String, toml_edit::Array)> = Vec::new();
@@ -510,7 +516,7 @@ pub(crate) fn remove_dep_from_features(doc: &mut DocumentMut, dep_name: &str) {
                     let mut changed = false;
                     for v in arr.iter() {
                         if let Some(s) = v.as_str() {
-                            if s == dep_name || s.starts_with(&format!("{dep_name}/")) {
+                            if feature_entry_dependency(s) == dep_name {
                                 changed = true;
                                 continue;
                             }
@@ -532,6 +538,37 @@ pub(crate) fn remove_dep_from_features(doc: &mut DocumentMut, dep_name: &str) {
             }
         }
     }
+}
+
+/// Return whether any dependency table, top-level or under `[target.*]`, still declares
+/// `dep_name` as optional.
+fn declares_optional_dependency(doc: &DocumentMut, dep_name: &str) -> bool {
+    let targets = doc.get("target").and_then(Item::as_table_like);
+    let target_tables = targets
+        .into_iter()
+        .flat_map(|targets| targets.iter().map(|(_, table)| table));
+    std::iter::once(doc.as_item())
+        .chain(target_tables)
+        .any(|table| {
+            DEPENDENCY_SECTIONS.iter().any(|section| {
+                table
+                    .get(section)
+                    .and_then(|deps| deps.get(dep_name))
+                    .and_then(|dep| dep.get("optional"))
+                    .and_then(Item::as_bool)
+                    == Some(true)
+            })
+        })
+}
+
+/// Return the dependency name a `[features]` entry refers to, without the `dep:` prefix, the
+/// `/feature` suffix or its weak `?/feature` form.
+///
+/// An entry that enables another feature of the same crate has no such marks and comes back whole.
+fn feature_entry_dependency(entry: &str) -> &str {
+    let name = entry.strip_prefix("dep:").unwrap_or(entry);
+    let name = name.split_once('/').map_or(name, |(name, _)| name);
+    name.strip_suffix('?').unwrap_or(name)
 }
 
 /// Remove one named dependency from a manifest table when present.
