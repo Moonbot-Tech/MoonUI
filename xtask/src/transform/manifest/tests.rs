@@ -251,6 +251,63 @@ fn member_features_add_to_the_workspace_features() {
     assert_eq!(resolved_features(&resolved), vec!["derive", "rc"]);
 }
 
+/// Catches the crates.io lookup for a git-only dependency writing an entry that holds only the
+/// version, which drops the rest of the workspace definition and the member's own features.
+///
+/// Cargo's reference ("Inheriting a dependency from a workspace") gives the member the workspace
+/// definition plus its own additive `features`. Losing `default-features = false` or a feature
+/// builds the crate with the wrong feature set; losing `package` resolves the renamed dependency
+/// to an unrelated crate called `graphics`. Both rows look up `wgpu`, whose version is pinned in
+/// `known_git_dep_version`, so the test needs no network.
+#[test]
+fn git_only_lookup_keeps_the_inherited_definition() {
+    for (dep_name, rename, expected_package) in [
+        ("wgpu", "", None),
+        ("graphics", r#", package = "wgpu""#, Some("wgpu")),
+    ] {
+        let mut doc: DocumentMut = format!(
+            r#"
+[dependencies]
+{dep_name} = {{ workspace = true, features = ["webgl"] }}
+"#
+        )
+        .parse()
+        .expect("parse member fixture");
+        let workspace_deps = WorkspaceDependencies::from([(
+            dep_name.to_string(),
+            dependency_item(&format!(
+                r#"dep = {{ git = "https://example.invalid/wgpu", default-features = false, features = ["wgsl"]{rename} }}"#
+            )),
+        )]);
+
+        transform_dependencies(
+            &mut doc,
+            "dependencies",
+            &workspace_deps,
+            "0.185.0",
+            Path::new("unused-output"),
+            true,
+            &mut Vec::new(),
+        )
+        .expect("transform fixture");
+
+        let resolved = &doc["dependencies"][dep_name];
+        assert_eq!(resolved["version"].as_str(), Some("29.0.1"));
+        assert_eq!(
+            resolved.get("default-features").and_then(Item::as_bool),
+            Some(false),
+            "{dep_name}"
+        );
+        assert_eq!(resolved_features(resolved), ["wgsl", "webgl"], "{dep_name}");
+        assert_eq!(
+            resolved.get("package").and_then(Item::as_str),
+            expected_package,
+            "{dep_name}"
+        );
+        assert!(resolved.get("git").is_none(), "{dep_name}");
+    }
+}
+
 const CHARACTERIZATION_MANIFEST: &str = r#"[package]
 name = "gpui"
 version = "0.1.0"

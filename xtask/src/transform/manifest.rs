@@ -364,14 +364,18 @@ fn transform_dependencies(
                                     // Try known fallbacks first, then lookup
                                     let version = known_git_dep_version(&pkg)
                                         .or_else(|| super::lookup_crates_io_version(&pkg));
-                                    version.map(|ver| {
-                                        println!(
-                                            "  Resolved git-only dep '{dep_name}' to crates.io {pkg}@{ver}"
-                                        );
-                                        let mut t = toml_edit::InlineTable::new();
-                                        t.insert("version", ver.into());
-                                        Item::Value(Value::InlineTable(t))
-                                    })
+                                    match version {
+                                        Some(ver) => {
+                                            println!(
+                                                "  Resolved git-only dep '{dep_name}' to crates.io {pkg}@{ver}"
+                                            );
+                                            resolve_workspace_dep(
+                                                &with_version(workspace_dep, &ver),
+                                                dep,
+                                            )?
+                                        }
+                                        None => None,
+                                    }
                                 } else {
                                     None
                                 };
@@ -403,6 +407,19 @@ fn transform_dependencies(
     }
 
     Ok(())
+}
+
+/// Return a copy of the table-shaped workspace definition `workspace_def` with its `version` set
+/// to `version`.
+///
+/// A git-only definition completed this way goes through [`resolve_workspace_dep`] like any
+/// versioned one, so its features, `default-features` and `package` rename are kept.
+fn with_version(workspace_def: &Item, version: &str) -> Item {
+    let mut definition = workspace_def.clone();
+    if let Some(table) = definition.as_table_like_mut() {
+        table.insert("version", Item::Value(Value::from(version)));
+    }
+    definition
 }
 
 /// Resolve a workspace dependency into a standalone crates.io-compatible item.
