@@ -243,8 +243,8 @@ impl TextViewState {
         // this `TextView` is an item inside an outer `list` with `measure_all`,
         // off-screen items get measured at that empty height and the total
         // content height keeps growing as items scroll into view; the scrollbar
-        // thumb jitters. Streaming appends stay async to avoid re-parsing the
-        // whole document on every chunk.
+        // thumb jitters. Streaming appends stay async to keep parsing every
+        // chunk off the main thread.
         if !append {
             self.generation += 1;
             let base = match parse_content(self.format, ParsedContent::default(), &update_options) {
@@ -571,7 +571,9 @@ struct UpdateOptions {
 /// extending it.
 ///
 /// An append parses the last block again together with the new text, because the chunk may
-/// continue that block. Returns the parser's error message when the text cannot be parsed.
+/// continue that block. When that block has no source span (HTML blocks never do), the whole
+/// accumulated source is parsed again and replaces every block. Returns the parser's error
+/// message when the text cannot be parsed.
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -584,7 +586,14 @@ fn parse_content(
     // Where the text to parse again starts in the current source.
     let reparse_start = if options.append {
         match content.document.blocks.pop() {
-            Some(last_block) => last_block.span().map(|span| span.start),
+            Some(last_block) => match last_block.span() {
+                Some(span) => Some(span.start),
+                None => {
+                    // The block cannot be located in the source, so rebuild all of them.
+                    content.document.blocks.clear();
+                    Some(0)
+                }
+            },
             // Text without blocks (blank lines) still counts towards the block spans.
             None => Some(0),
         }
@@ -710,6 +719,27 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert_eq!(state.source().as_str(), "\n\n\n\na\n\nbc");
             assert_eq!(state.parsed_content.document.to_markdown(), "a\n\nbc");
+        });
+    }
+
+    /// Catches `parse_content` discarding the last parsed block when it carries no source span, or
+    /// parsing the new chunk apart from it: every chunk streamed into an HTML view would erase the
+    /// ones before it, or a tag split between two chunks would break its text in two.
+    #[gpui::test]
+    fn push_str_keeps_earlier_html_chunks(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::html("", cx)));
+
+        for chunk in ["<p>one</p>", "<p>tw", "o</p>"] {
+            state.update(cx, |state, cx| state.push_str(chunk, cx));
+            cx.run_until_parked();
+        }
+
+        state.update(cx, |state, cx| state.select_all(cx));
+        state.read_with(cx, |state, _| {
+            assert_eq!(state.source().as_str(), "<p>one</p><p>two</p>");
+            let text = state.selected_text();
+            assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["one", "two"]);
         });
     }
 
