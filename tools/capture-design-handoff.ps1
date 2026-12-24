@@ -18,7 +18,15 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $CurrentDir "*.png")
 
 Add-Type -AssemblyName System.Drawing
 
-function Find-Chrome {
+# Playwright's headless shell comes first: this script starts a browser per page, and an installed
+# Chrome or Edge floods Windows with window events even when headless.
+function Find-Browser {
+    $shell = Get-ChildItem -Path "$env:LocalAppData\ms-playwright\chromium_headless_shell-*\*\*headless?shell.exe" -ErrorAction SilentlyContinue |
+        Sort-Object -Property { [int]($_.Directory.Parent.Name -replace "^.*-", "") } -Descending |
+        Select-Object -First 1
+    if ($shell) {
+        return $shell.FullName
+    }
     $candidates = @(
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
         "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
@@ -31,7 +39,7 @@ function Find-Chrome {
             return $candidate
         }
     }
-    throw "Chrome or Edge executable was not found"
+    throw "No Playwright headless shell, Chrome or Edge executable was found"
 }
 
 function Compare-Png {
@@ -69,8 +77,10 @@ function Compare-Png {
     }
 }
 
-$chrome = Find-Chrome
+$browser = Find-Browser
 foreach ($theme in $Themes) {
+    # Stated, because the headless shell does not read the theme of Windows. 0 is dark, 1 is light.
+    $colorScheme = if ($theme -eq "Dark") { 0 } else { 1 }
     foreach ($page in $Pages) {
         $name = "$theme-$page"
         $htmlPath = Join-Path $HandoffDir "pages\$name.html"
@@ -86,12 +96,13 @@ foreach ($theme in $Themes) {
             "--force-device-scale-factor=1",
             "--window-size=1280,900",
             "--virtual-time-budget=500",
+            "--blink-settings=preferredColorScheme=$colorScheme",
             "--screenshot=$out",
             $url
         )
-        $p = Start-Process -FilePath $chrome -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+        $p = Start-Process -FilePath $browser -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
         if ($p.ExitCode -ne 0) {
-            throw "Chrome screenshot failed for $name with exit code $($p.ExitCode)"
+            throw "Browser screenshot failed for $name with exit code $($p.ExitCode)"
         }
         Write-Host "captured $name -> $out"
 
