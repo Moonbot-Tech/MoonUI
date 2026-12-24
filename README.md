@@ -56,8 +56,8 @@ From the component gallery (`cargo run -p moon-ui-gallery`), Moon dark theme:
     <td width="50%"><img src="crates/moon-ui-gallery/snapshots/baseline/Dark-Data.png" alt="Data" width="100%"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Inputs — fields, selectors, steppers</sub></td>
-    <td align="center"><sub>Data — tables, columns, sorting</sub></td>
+    <td align="center"><sub>Inputs — text fields, text areas, select, sliders, color picker</sub></td>
+    <td align="center"><sub>Data — virtual list, dock area, tab panel</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="crates/moon-ui-gallery/snapshots/baseline/Dark-Overlays.png" alt="Overlays" width="100%"></td>
@@ -65,7 +65,7 @@ From the component gallery (`cargo run -p moon-ui-gallery`), Moon dark theme:
   </tr>
   <tr>
     <td align="center"><sub>Overlays — dialogs, popovers, menus, notifications</sub></td>
-    <td align="center"><sub>Layout — docks, panels, resizables</sub></td>
+    <td align="center"><sub>Layout — window frames, palette, status bar</sub></td>
   </tr>
 </table>
 
@@ -113,7 +113,7 @@ cmd.exe /d /s /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\Buil
 cmd.exe /d /s /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo check -p moon-ui --target x86_64-pc-windows-msvc'
 ```
 
-**macOS** requires the full Xcode Metal toolchain. **Linux** requires the GPUI Linux backend dependencies used by Zed.
+**macOS** requires Xcode; see the [`moon-gpui` README](crates/moon-gpui/README.md). The gallery turns on the `runtime_shaders` feature of `moon-gpui-platform`, which compiles the Metal shaders at run time. Without that feature, as in the dependency lines above, the build compiles them with `xcrun metal` and needs the Metal toolchain. **Linux** requires the GPUI Linux backend dependencies used by Zed.
 
 Run the component gallery to browse everything MoonUI ships:
 
