@@ -389,7 +389,12 @@ impl<T: Item> SumTree<T> {
 
     /// A more efficient version of `Cursor::new()` + `Cursor::seek()` + `Cursor::item()`.
     ///
-    /// Only returns the item that exactly has the target match.
+    /// Only returns the item that exactly has the target match: the first one ending at `target`,
+    /// with the positions it starts and ends at. `bias` matters only for a target at the end of the
+    /// tree, where `Bias::Right` finds nothing.
+    ///
+    /// Without a match, both positions are the same: the start of the item `target` falls inside,
+    /// or the end of the tree when `target` is at or past it.
     pub fn find_exact<'a, 'slf, D, Target>(
         &'slf self,
         cx: <T::Summary as Summary>::Context<'a>,
@@ -439,6 +444,11 @@ impl<T: Item> SumTree<T> {
         };
     }
 
+    /// Walks down from `this` to the item `target` and `bias` select, returning it with its end.
+    ///
+    /// `position` must hold the start of `this`; it is left at the start of the returned item, or
+    /// where the search stopped when there is none. With `EXACT`, only an item ending at `target`
+    /// is returned, whatever the bias.
     fn find_iterate<'tree, 'a, D, Target, const EXACT: bool>(
         cx: <T::Summary as Summary>::Context<'a>,
         target: &Target,
@@ -461,8 +471,10 @@ impl<T: Item> SumTree<T> {
                         let child_end = position.clone().with_added_summary(child_summary, cx);
 
                         let comparison = target.cmp(&child_end, cx);
+                        // An exact match may be the last item of this child, so `EXACT` descends
+                        // into a child ending at the target even with `Bias::Right`.
                         let target_in_child = comparison == Ordering::Less
-                            || (comparison == Ordering::Equal && bias == Bias::Left);
+                            || (comparison == Ordering::Equal && (EXACT || bias == Bias::Left));
                         if target_in_child {
                             this = child_tree;
                             continue 'iterate;
@@ -488,6 +500,10 @@ impl<T: Item> SumTree<T> {
                         };
                         if entry_found {
                             return Some((item, child_end));
+                        }
+                        if EXACT && comparison == Ordering::Less {
+                            // Every later item ends past the target too.
+                            return None;
                         }
 
                         *position = child_end;
