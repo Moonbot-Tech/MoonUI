@@ -84,6 +84,18 @@ macro_rules! fail {
     }};
 }
 
+/// The directory JSON runs are saved to and compared from: `consts::RUNS_DIR` in the
+/// workspace root, taken as two levels above this crate's `CARGO_MANIFEST_DIR`.
+///
+/// # Panics
+/// This will panic if `CARGO_MANIFEST_DIR` is not set or is not valid Unicode.
+fn runs_dir() -> PathBuf {
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("..")
+        .join("..")
+        .join(consts::RUNS_DIR)
+}
+
 /// How does this perf run return its output?
 enum OutputKind<'a> {
     /// Print markdown to the terminal.
@@ -98,11 +110,7 @@ impl OutputKind<'_> {
         match self {
             OutputKind::Markdown => println!("{output}"),
             OutputKind::Json(ident) => {
-                // We're going to be in tooling/perf/$whatever.
-                let wspace_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
-                    .join("..")
-                    .join("..");
-                let runs_dir = PathBuf::from(&wspace_dir).join(consts::RUNS_DIR);
+                let runs_dir = runs_dir();
                 std::fs::create_dir_all(&runs_dir).unwrap();
                 assert!(
                     !ident.to_string_lossy().is_empty(),
@@ -237,11 +245,7 @@ fn compare_profiles(args: &[String]) {
     let ident_old = args
         .get(ident_idx + 1)
         .expect("FATAL: missing identifier for old run");
-    let wspace_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let runs_dir = PathBuf::from(&wspace_dir)
-        .join("..")
-        .join("..")
-        .join(consts::RUNS_DIR);
+    let runs_dir = runs_dir();
 
     // Use the blank outputs initially, so we can merge into these with prefixes.
     let mut outputs_new = Output::blank();
