@@ -295,6 +295,10 @@ mousemove снова начнет будить весь компонент/ок�
    Сохранённый frame canvas-а выбрасывается и готовится заново, если:
    - кадр перерисовывает UI (каждый UI redraw окна, которое может показать
      кадр, готовит текст всех canvas-ов);
+   - present нужен самому окну без UI redraw: кадр в долге (инвариант 2) или
+     платформа передала `RequestFrameOptions::require_presentation` (X11 —
+     после expose и после пересборки отложенного размера surface, web — на
+     каждом tick). Такой кадр готовит текст всех canvas-ов, как UI redraw;
    - у canvas-а изменились bounds, content mask, scale factor, content zoom,
      text rendering mode, поддержка subpixel, background appearance или draw
      order;
@@ -396,7 +400,7 @@ all over gpu canvas text
   `PlatformWindow::can_present()` возвращает `false` (инвариант 2);
 - на GPU-only кадре вызывает `prepare_text()` только у canvas-ов, которые сами
   попросили present, а остальные повторяют сохранённый text frame (инвариант 3);
-  на UI redraw — у всех canvas-ов;
+  на UI redraw, при кадре в долге и при `require_presentation` — у всех canvas-ов;
 - передает в `GpuCanvasTextContext` bounds, effective clip и оба слоя: canvas
   layer и text layer;
 - append-ит text sprites в общий frame только после успешного `prepare_text()`.
