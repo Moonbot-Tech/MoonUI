@@ -106,7 +106,8 @@ Four palettes ship in the crate, each a `MoonPalette` constant in
 
 The constant and the file hold the same values on purpose — the constant is what
 code reads, the file is what a host installs — so a change to one is a change to
-both, and a test pins the pair.
+both. Tests compare the Terminal, Graphite and Obsidian files with their constants;
+no test compares the palettes in `moon-light.toml`, so check that file by hand.
 
 The skin is the manner in which a theme side draws depth, `MoonSkin` in
 `moon/skin.rs`, and it is separate from the palette. `Flat` is a solid fill and a
