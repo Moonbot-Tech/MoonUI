@@ -572,8 +572,9 @@ struct UpdateOptions {
 ///
 /// An append parses the last block again together with the new text, because the chunk may
 /// continue that block. When that block has no source span (HTML blocks never do), the whole
-/// accumulated source is parsed again and replaces every block. Returns the parser's error
-/// message when the text cannot be parsed.
+/// accumulated source is parsed again and replaces every block. Link definitions found in the
+/// parsed text are added to the ones `content` already holds. Returns the parser's error message
+/// when the text cannot be parsed.
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -622,6 +623,8 @@ fn parse_content(
     } else {
         content.document = new_document;
     }
+    // Rendering resolves reference links from the content's own context, not the parser's.
+    content.node_cx.link_refs.extend(node_cx.link_refs);
 
     Ok(content)
 }
@@ -766,5 +769,43 @@ mod tests {
             assert!(!state.has_view_selection());
             assert_eq!(state.selected_text(), "");
         });
+    }
+
+    /// Catches `parse_content` discarding the link definitions the parser collected: a click on
+    /// a Markdown reference link would open an empty address instead of the defined one.
+    #[gpui::test]
+    fn a_reference_link_opens_its_definition(cx: &mut TestAppContext) {
+        /// A window root that shows one text view.
+        struct Host(gpui::Entity<TextViewState>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .size_full()
+                    .child(crate::text::TextView::new(&self.0))
+            }
+        }
+
+        cx.update(crate::init);
+        let mut opened = Vec::new();
+        for source in [
+            "[documentation](https://example.com/inline)",
+            "[documentation][d]\n\n[d]: https://example.com/reference",
+        ] {
+            let window =
+                cx.add_window(|_, cx| Host(cx.new(|cx| TextViewState::markdown(source, cx))));
+            let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            cx.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
+            opened.push(cx.opened_url());
+        }
+        // `opened_url` keeps the last address, so each source needs its own.
+        assert_eq!(
+            opened,
+            [
+                Some("https://example.com/inline".to_string()),
+                Some("https://example.com/reference".to_string()),
+            ]
+        );
     }
 }
