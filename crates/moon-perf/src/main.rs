@@ -162,10 +162,14 @@ fn parse_mdata(t_bin: &str, mdata_fn: &str) -> Result<TestMdata, FailKind> {
     let mut iterations = None;
     let mut importance = Importance::default();
     let mut weight = consts::WEIGHT_DEFAULT;
-    for line in stdout
-        .lines()
-        .filter_map(|l| l.strip_prefix(consts::MDATA_LINE_PREF))
-    {
+    // With one test thread libtest prints this before it runs the test, so the first
+    // metadata line follows it on the same output line.
+    let harness_pref = format!("test {mdata_fn} ... ");
+    for line in stdout.lines().filter_map(|l| {
+        l.strip_prefix(harness_pref.as_str())
+            .unwrap_or(l)
+            .strip_prefix(consts::MDATA_LINE_PREF)
+    }) {
         let mut items = line.split_whitespace();
         // For v0, we know the ident always comes first, then one field.
         match items.next().ok_or(FailKind::BadMetadata)? {
