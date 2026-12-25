@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 
-use super::contract_checks;
+use super::{collect_rust_tests, contract_checks};
 use crate::component_audit::{ContractCheck, ContractSeverity, ContractStatus, ContractVerifier};
 
 /// Gallery pages whose dark/light goldens the audit requires, in the audit's listed order.
@@ -216,6 +216,81 @@ fn issue_list_checks_fail_listing_every_issue_with_their_own_separator() -> anyh
             ContractVerifier::StructuralSource,
             "manifest contract(s) without audit verifier: gadget.unverified, widget.unverified",
         )
+    );
+    Ok(())
+}
+
+/// An attribute wrapped over several lines still marks the function below it as a test, because
+/// line breaks inside an attribute mean nothing to Rust. Catches reading only the attribute's first
+/// line, which makes the audit report an existing contract test as missing.
+#[test]
+fn a_test_attribute_wrapped_over_several_lines_is_indexed() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    write(
+        root.path(),
+        "a.rs",
+        "#[gpui::test(\n    iterations = 10\n)]\nfn wrapped() {}\n",
+    )?;
+
+    let index = collect_rust_tests(root.path())?;
+
+    let test = index.tests.get("wrapped").expect("wrapped is indexed");
+    assert_eq!((test.line, test.ignored), (4, false), "{index:?}");
+    Ok(())
+}
+
+/// Brackets inside an attribute's strings, characters and comments do not open or close it, and an
+/// attribute that never closes takes only its own line. Catches counting every bracket, which makes
+/// one attribute swallow the tests below it or end too early and lose its own test.
+#[test]
+fn brackets_in_attribute_literals_and_comments_do_not_move_its_end() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    write(
+        root.path(),
+        "a.rs",
+        r###"
+#[ignore = "opens [ and \" quotes"]
+#[test]
+fn escaped_string() {}
+
+#[doc = r#"a " and a ["#]
+#[test]
+fn raw_string() {}
+
+#[gpui::test(
+    // closes ]
+    /* closes ] /* twice ] */ and ] */
+    separator = ']',
+    name = "]"
+)]
+fn wrapped_literals() {}
+
+#[allow(dead_code /* [ */)]
+#[test]
+fn block_comment() { /* ] */ }
+
+#[unclosed(
+#[test]
+fn after_unclosed() {}
+"###,
+    )?;
+
+    let index = collect_rust_tests(root.path())?;
+
+    let found = index
+        .tests
+        .iter()
+        .map(|(name, test)| (name.as_str(), test.line, test.ignored))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            ("after_unclosed", 24, false),
+            ("block_comment", 20, false),
+            ("escaped_string", 4, true),
+            ("raw_string", 8, false),
+            ("wrapped_literals", 16, false),
+        ]
     );
     Ok(())
 }
