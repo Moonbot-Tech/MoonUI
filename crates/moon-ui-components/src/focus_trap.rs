@@ -5,6 +5,9 @@ use gpui::{
 };
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod tests;
+
 /// Initialize the focus trap manager as a global
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(FocusTrapManager::new());
