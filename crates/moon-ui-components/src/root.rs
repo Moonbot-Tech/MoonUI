@@ -655,74 +655,43 @@ impl MoonRoot {
         &self.view
     }
 
+    /// Moves focus to the next tab stop, staying inside the active focus trap.
     fn on_action_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
-        // Check if we're inside a focus trap
-        if let Some(container_focus_handle) = FocusTrapManager::find_active_trap(window, cx) {
-            // We're in a focus trap - try to focus next, then check if we're still inside
-            let before_focus = window.focused(cx);
-
-            // Try normal focus navigation
-            window.focus_next(cx);
-
-            // Check if we're still in the trap
-            if !container_focus_handle.contains_focused(window, cx) {
-                // We jumped out of the trap - need to cycle back to the beginning
-                // Find the first focusable element in the trap by continuing to focus_next
-                let mut attempts = 0;
-                const MAX_ATTEMPTS: usize = 100; // Prevent infinite loop
-
-                while !container_focus_handle.contains_focused(window, cx)
-                    && attempts < MAX_ATTEMPTS
-                {
-                    window.focus_next(cx);
-                    attempts += 1;
-
-                    // If we cycled back to where we started, restore original focus
-                    if window.focused(cx) == before_focus {
-                        break;
-                    }
-                }
-            }
-            return;
-        }
-
-        // Normal tab navigation
-        window.focus_next(cx);
+        Self::move_focus(Window::focus_next, window, cx);
     }
 
+    /// Moves focus to the previous tab stop, staying inside the active focus trap.
     fn on_action_tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
-        // Check if we're inside a focus trap
-        if let Some(container_focus_handle) = FocusTrapManager::find_active_trap(window, cx) {
-            // We're in a focus trap - try to focus previous, then check if we're still inside
-            let before_focus = window.focused(cx);
+        Self::move_focus(Window::focus_prev, window, cx);
+    }
 
-            // Try normal focus navigation
-            window.focus_prev(cx);
-
-            // Check if we're still in the trap
-            if !container_focus_handle.contains_focused(window, cx) {
-                // We jumped out of the trap - need to cycle back to the end
-                // Find the last focusable element in the trap by continuing to focus_prev
-                let mut attempts = 0;
-                const MAX_ATTEMPTS: usize = 100; // Prevent infinite loop
-
-                while !container_focus_handle.contains_focused(window, cx)
-                    && attempts < MAX_ATTEMPTS
-                {
-                    window.focus_prev(cx);
-                    attempts += 1;
-
-                    // If we cycled back to where we started, restore original focus
-                    if window.focused(cx) == before_focus {
-                        break;
-                    }
-                }
-            }
+    /// Moves focus one tab stop with `step`, cycling within the focus trap that holds the focus.
+    ///
+    /// `step` is `Window::focus_next` or `Window::focus_prev`. Without an active trap it runs
+    /// once. When it leaves the trap it repeats until focus is back inside, which lands on the
+    /// trap's first stop going forward and on its last going backward; a trap without a tab stop
+    /// ends the search after `MAX_ATTEMPTS` steps, leaving focus outside it.
+    fn move_focus(step: fn(&mut Window, &mut App), window: &mut Window, cx: &mut App) {
+        let Some(container_focus_handle) = FocusTrapManager::find_active_trap(window, cx) else {
+            step(window, cx);
             return;
-        }
+        };
 
-        // Normal tab navigation
-        window.focus_prev(cx);
+        let before_focus = window.focused(cx);
+        step(window, cx);
+
+        let mut attempts = 0;
+        const MAX_ATTEMPTS: usize = 100; // Prevent infinite loop
+
+        while !container_focus_handle.contains_focused(window, cx) && attempts < MAX_ATTEMPTS {
+            step(window, cx);
+            attempts += 1;
+
+            // If we cycled back to where we started, restore original focus
+            if window.focused(cx) == before_focus {
+                break;
+            }
+        }
     }
 
     fn on_action_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
