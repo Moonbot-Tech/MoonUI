@@ -735,6 +735,8 @@ struct TestIndex {
 }
 
 /// Index named Rust tests under the supplied component source root.
+///
+/// An attribute wrapped over several lines is read as one attribute.
 fn collect_rust_tests(src_root: &Path) -> Result<TestIndex> {
     let mut tests = BTreeMap::new();
     for entry in WalkDir::new(src_root).sort_by_file_name() {
@@ -757,12 +759,16 @@ fn collect_rust_tests(src_root: &Path) -> Result<TestIndex> {
             .replace('\\', "/");
         let text = read(entry.path().to_path_buf())?;
         let mut attrs = Vec::<String>::new();
-        for (ix, line) in text.lines().enumerate() {
-            let trimmed = line.trim();
+        let lines = text.lines().map(str::trim).collect::<Vec<_>>();
+        let mut next = 0;
+        while let Some(&trimmed) = lines.get(next) {
+            let ix = next;
             if trimmed.starts_with("#[") {
-                attrs.push(trimmed.to_string());
+                next += attribute_line_count(&lines[ix..]);
+                attrs.push(lines[ix..next].concat());
                 continue;
             }
+            next += 1;
             if let Some(name) = parse_rust_fn_name(trimmed) {
                 let is_test = attrs.iter().any(|attr| {
                     attr == "#[test]"
@@ -786,6 +792,83 @@ fn collect_rust_tests(src_root: &Path) -> Result<TestIndex> {
         }
     }
     Ok(TestIndex { tests })
+}
+
+/// Count the lines taken by the attribute that opens on the first of `lines`.
+///
+/// Brackets inside string literals, character literals and comments do not count. Returns 1 when
+/// the attribute never closes, so malformed text cannot hide the lines after it.
+fn attribute_line_count(lines: &[&str]) -> usize {
+    let mut depth = 0usize;
+    // Block comments nest in Rust, so an inner `*/` does not end the outer one.
+    let mut comment_depth = 0usize;
+    // The closing delimiter of the string literal being read, and whether it honours `\` escapes.
+    let mut string: Option<(String, bool)> = None;
+    for (ix, line) in lines.iter().enumerate() {
+        let mut rest = *line;
+        while let Some(c) = rest.chars().next() {
+            let mut tail = rest[c.len_utf8()..].chars();
+            if let Some((end, escapes)) = &string {
+                if *escapes && c == '\\' {
+                    tail.next();
+                    rest = tail.as_str();
+                } else if let Some(after) = rest.strip_prefix(end.as_str()) {
+                    rest = after;
+                    string = None;
+                } else {
+                    rest = tail.as_str();
+                }
+                continue;
+            }
+            if let Some(after) = rest.strip_prefix("/*") {
+                comment_depth += 1;
+                rest = after;
+                continue;
+            }
+            if comment_depth > 0 {
+                if let Some(after) = rest.strip_prefix("*/") {
+                    comment_depth -= 1;
+                    rest = after;
+                } else {
+                    rest = tail.as_str();
+                }
+                continue;
+            }
+            if rest.starts_with("//") {
+                break;
+            }
+            match c {
+                '"' => string = Some(("\"".to_string(), true)),
+                'r' => {
+                    let unhashed = tail.as_str().trim_start_matches('#');
+                    if let Some(body) = unhashed.strip_prefix('"') {
+                        let hashes = tail.as_str().len() - unhashed.len();
+                        string = Some((format!("\"{}", "#".repeat(hashes)), false));
+                        tail = body.chars();
+                    }
+                }
+                '\'' => {
+                    let mut literal = tail.clone();
+                    if literal.next() == Some('\\') {
+                        literal.next();
+                    }
+                    if literal.next() == Some('\'') {
+                        tail = literal;
+                    }
+                }
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return ix + 1;
+                    }
+                }
+                _ => {}
+            }
+            rest = tail.as_str();
+        }
+    }
+    1
 }
 
 /// Parse a bare Rust function name from a trimmed function declaration.
