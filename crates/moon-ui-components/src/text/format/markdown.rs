@@ -11,8 +11,8 @@ use crate::{
     text::{
         document::ParsedDocument,
         node::{
-            self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph,
-            Span, Table, TableRow, TextMark,
+            self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkDefinition, LinkMark,
+            NodeContext, Paragraph, Span, Table, TableRow, TextMark,
         },
     },
 };
@@ -471,12 +471,16 @@ fn ast_to_node(
             BlockNode::Paragraph(paragraph)
         }
         Node::Definition(def) => {
+            let span = new_span(def.position, cx);
             cx.add_ref(
                 def.identifier.clone().into(),
-                LinkMark {
-                    url: def.url.clone().into(),
-                    identifier: Some(def.identifier.clone().into()),
-                    title: def.title.clone().map(Into::into),
+                LinkDefinition {
+                    start: span.map_or(cx.offset, |span| span.start),
+                    link: LinkMark {
+                        url: def.url.clone().into(),
+                        identifier: Some(def.identifier.clone().into()),
+                        title: def.title.clone().map(Into::into),
+                    },
                 },
             );
 
@@ -484,7 +488,7 @@ fn ast_to_node(
                 identifier: def.identifier.clone().into(),
                 url: def.url.clone().into(),
                 title: def.title.clone().map(|s| s.into()),
-                span: new_span(def.position, cx),
+                span,
             }
         }
         _ => {
