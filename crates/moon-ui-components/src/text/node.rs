@@ -744,20 +744,33 @@ impl CodeBlock {
     }
 }
 
+/// A Markdown link reference definition and where it stands in the source.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LinkDefinition {
+    /// The byte offset of the definition in the original markdown text, or `usize::MAX` for one
+    /// the text no longer holds, which any definition parsed later replaces.
+    pub(crate) start: usize,
+    pub(crate) link: LinkMark,
+}
+
 /// A context for rendering nodes, contains link references.
 #[derive(Default, Clone)]
 pub(crate) struct NodeContext {
     /// The byte offset of the node in the original markdown text.
     /// Used for incremental updates.
     pub(crate) offset: usize,
-    pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    pub(crate) link_refs: HashMap<SharedString, LinkDefinition>,
     pub(crate) style: TextViewStyle,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
 }
 
 impl NodeContext {
-    pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
-        self.link_refs.insert(identifier, link);
+    /// Record a link definition for `identifier`, unless one is already known.
+    ///
+    /// CommonMark gives the first of several matching definitions precedence, so definitions
+    /// must be added in document order.
+    pub(super) fn add_ref(&mut self, identifier: SharedString, definition: LinkDefinition) {
+        self.link_refs.entry(identifier).or_insert(definition);
     }
 }
 
@@ -867,8 +880,8 @@ impl Paragraph {
 
                         // convert link references, replace link
                         if let Some(identifier) = link_mark.identifier.as_ref() {
-                            if let Some(mark) = node_cx.link_refs.get(identifier) {
-                                link_mark = mark.clone();
+                            if let Some(definition) = node_cx.link_refs.get(identifier) {
+                                link_mark = definition.link.clone();
                             }
                         }
 

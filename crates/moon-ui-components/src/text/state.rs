@@ -17,7 +17,7 @@ use crate::{
         CodeBlockActionsFn, TextViewStyle,
         document::ParsedDocument,
         format,
-        node::{self, NodeContext},
+        node::{self, LinkDefinition, NodeContext},
     },
     v_flex,
 };
@@ -572,9 +572,10 @@ struct UpdateOptions {
 ///
 /// An append parses the last block again together with the new text, because the chunk may
 /// continue that block. When that block has no source span (HTML blocks never do), the whole
-/// accumulated source is parsed again and replaces every block. Link definitions found in the
-/// parsed text are added to the ones `content` already holds. Returns the parser's error message
-/// when the text cannot be parsed.
+/// accumulated source is parsed again and replaces every block. Link definitions follow their
+/// blocks: the ones before the text parsed again are kept and win over later ones for the same
+/// identifier, the rest stay only for identifiers left without a definition. Returns the
+/// parser's error message when the text cannot be parsed.
 fn parse_content(
     format: TextViewFormat,
     mut content: ParsedContent,
@@ -623,8 +624,28 @@ fn parse_content(
     } else {
         content.document = new_document;
     }
+    // A definition in the text parsed again may have been cut short by the end of a chunk, so
+    // its earlier reading must not count as the first definition of its identifier.
+    let start = reparse_start.unwrap_or(0);
+    let (kept, outdated) = std::mem::take(&mut content.node_cx.link_refs)
+        .into_iter()
+        .partition(|(_, definition)| definition.start < start);
+    content.node_cx.link_refs = kept;
     // Rendering resolves reference links from the content's own context, not the parser's.
-    content.node_cx.link_refs.extend(node_cx.link_refs);
+    for (identifier, definition) in node_cx.link_refs {
+        content.node_cx.add_ref(identifier, definition);
+    }
+    // A chunk can also break a definition, for example with a title that is still open. Blocks
+    // parsed before it already show the link, so it keeps its address until a definition arrives.
+    for (identifier, definition) in outdated {
+        content.node_cx.add_ref(
+            identifier,
+            LinkDefinition {
+                start: usize::MAX,
+                ..definition
+            },
+        );
+    }
 
     Ok(content)
 }
@@ -805,6 +826,106 @@ mod tests {
             [
                 Some("https://example.com/inline".to_string()),
                 Some("https://example.com/reference".to_string()),
+            ]
+        );
+    }
+
+    /// Streams `chunks` into a Markdown view, clicks the link at the start of its first line and
+    /// returns the address that was opened last. `cx` keeps that address between calls, so every
+    /// call needs an address of its own.
+    fn address_opened_after(chunks: &[&str], cx: &mut TestAppContext) -> Option<String> {
+        /// A window root that shows one text view.
+        struct Host(gpui::Entity<TextViewState>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .size_full()
+                    .child(crate::text::TextView::new(&self.0))
+            }
+        }
+
+        let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(chunks[0], cx)));
+        for chunk in &chunks[1..] {
+            state.update(cx, |state, cx| state.push_str(chunk, cx));
+            cx.run_until_parked();
+        }
+        let window = cx.add_window(|_, _| Host(state));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
+        cx.opened_url()
+    }
+
+    /// Catches `NodeContext::add_ref` letting a repeated definition replace the first one: the
+    /// link would open the second address, while CommonMark 0.31.2 section 4.7 says the first
+    /// matching definition takes precedence.
+    #[gpui::test]
+    fn the_first_of_two_link_definitions_wins(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let opened = address_opened_after(
+            &[
+                "[documentation][d]\n\n[d]: https://example.com/first\n\n[d]: https://example.com/second",
+            ],
+            cx,
+        );
+        assert_eq!(opened.as_deref(), Some("https://example.com/first"));
+    }
+
+    /// Catches `parse_content` merging the definitions of an append without regard to where they
+    /// stand: keeping every known one would leave a link on the half of an address that arrived
+    /// first, replacing every known one would let a later definition win over the first.
+    #[gpui::test]
+    fn an_append_replaces_only_the_definition_it_continues(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let split = address_opened_after(
+            &["[documentation][d]\n\n[d]: https://exa", "mple.com/split"],
+            cx,
+        );
+        let repeated = address_opened_after(
+            &[
+                "[documentation][d]\n\n[d]: https://example.com/earlier\n\n",
+                "[d]: https://exa",
+                "mple.com/later",
+            ],
+            cx,
+        );
+        assert_eq!(
+            [split.as_deref(), repeated.as_deref()],
+            [
+                Some("https://example.com/split"),
+                Some("https://example.com/earlier"),
+            ]
+        );
+    }
+
+    /// Catches `parse_content` forgetting a definition that a chunk broke: a link already shown
+    /// would open an empty address while the title is streaming in. The broken definition must
+    /// not count as the first one either, or it would win over a valid one that follows.
+    #[gpui::test]
+    fn a_broken_definition_serves_until_a_valid_one_arrives(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let broken = address_opened_after(
+            &[
+                "[documentation][d]\n\n[d]: https://example.com/broken",
+                " \"open title",
+            ],
+            cx,
+        );
+        let replaced = address_opened_after(
+            &[
+                "[documentation][d]\n\n[d]: https://example.com/outdated",
+                " \"open title\n\n",
+                "next paragraph\n\n",
+                "[d]: https://example.com/valid",
+            ],
+            cx,
+        );
+        assert_eq!(
+            [broken.as_deref(), replaced.as_deref()],
+            [
+                Some("https://example.com/broken"),
+                Some("https://example.com/valid"),
             ]
         );
     }
