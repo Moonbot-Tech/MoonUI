@@ -215,6 +215,9 @@ switches them to version dependencies for publish-style output.
      it is miniaturized or the application is hidden; a
      child carried along by its owner's drag is not key and stays linked. A
      re-sync restores the handler without that call; keep it.
+     Keep the temporary detach in `start_window_move` as well. AppKit throttles
+     attached panels during a drag. Restore the link in AppKit event order unless
+     the panel crossed to another display, even if it returned in the same drag.
    - A window move does not redraw: Zed routes the platform's moved callback
      through `Window::bounds_changed`, which refreshes unconditionally, so every
      step of a window drag rebuilt the whole element tree for an unchanged

@@ -80,6 +80,12 @@ static mut PANEL_CLASS: *const Class = ptr::null();
 static mut VIEW_CLASS: *const Class = ptr::null();
 static mut BLURRED_VIEW_CLASS: *const Class = ptr::null();
 
+thread_local! {
+    // One left-button drag on the AppKit thread. Both GPUI windows stay allocated
+    // until close_window clears this pair, even when Drop has removed the delegate.
+    static DRAGGED_CHILD: Cell<Option<(id, id)>> = const { Cell::new(None) };
+}
+
 #[allow(non_upper_case_globals)]
 const NSWindowStyleMaskNonactivatingPanel: NSWindowStyleMask =
     NSWindowStyleMask::from_bits_retain(1 << 7);
@@ -396,6 +402,10 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
         decl.add_method(
             sel!(windowDidChangeScreen:),
             window_did_change_screen as extern "C" fn(&Object, Sel, id),
+        );
+        decl.add_method(
+            sel!(windowWillMiniaturize:),
+            window_will_miniaturize as extern "C" fn(&Object, Sel, id),
         );
         decl.add_method(
             sel!(windowDidBecomeKey:),
@@ -1871,12 +1881,16 @@ impl PlatformWindow for MacWindow {
     }
 
     fn start_window_move(&self) {
-        let this = self.0.lock();
-        let window = this.native_window;
-
+        let window = self.0.lock().native_window;
         unsafe {
             let app = NSApplication::sharedApplication(nil);
             let event: id = msg_send![app, currentEvent];
+            // AppKit throttles a panel dragged while attached to its owner.
+            let parent: id = msg_send![window, parentWindow];
+            if !parent.is_null() && is_gpui_window(parent) && self.0.lock().sheet_parent.is_none() {
+                DRAGGED_CHILD.set(Some((window, parent)));
+                let _: () = msg_send![parent, removeChildWindow: window];
+            }
             let _: () = msg_send![window, performWindowDragWithEvent: event];
         }
     }
@@ -2291,7 +2305,19 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
     }
 }
 
-extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
+extern "C" fn handle_view_event(this: &Object, selector: Sel, native_event: id) {
+    // The physical button can be up before AppKit receives the final window
+    // position. Follow its event stream, including the next move or press if
+    // Window Server consumed mouseUp. A held button sends mouseDragged instead.
+    if let Some((child, _)) = DRAGGED_CHILD.get()
+        && (selector == sel!(mouseUp:)
+            || selector == sel!(mouseMoved:)
+            || selector == sel!(mouseDown:))
+    {
+        unsafe { detach_child_window_on_foreign_screen(child) };
+        finish_child_drag(child);
+    }
+
     let window_state = unsafe { get_window_state(this) };
     let weak_window_state = Arc::downgrade(&window_state);
     let mut lock = window_state.as_ref().lock();
@@ -2522,6 +2548,22 @@ fn update_window_scale_factor(window_state: &Arc<Mutex<MacWindowState>>) {
     };
 }
 
+fn finish_child_drag(window: id) {
+    if let Some((child, parent)) = DRAGGED_CHILD.get()
+        && (window == child || window == parent)
+    {
+        DRAGGED_CHILD.set(None);
+        unsafe {
+            let _: () =
+                msg_send![parent, addChildWindow:child ordered:NSWindowOrderingMode::NSWindowAbove];
+        }
+    }
+}
+
+extern "C" fn window_will_miniaturize(this: &Object, _: Sel, _: id) {
+    finish_child_drag(this as *const Object as id);
+}
+
 extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -2551,7 +2593,13 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
 /// miniaturized or the whole app is hidden, which are the user's own choices.
 unsafe fn detach_child_window_on_foreign_screen(native_window: id) {
     unsafe {
-        let parent: id = msg_send![native_window, parentWindow];
+        let drag = DRAGGED_CHILD
+            .get()
+            .filter(|&(child, _)| child == native_window);
+        let parent: id = match drag {
+            Some((_, parent)) => parent,
+            None => msg_send![native_window, parentWindow],
+        };
         if parent.is_null() || native_window.isKeyWindow() == NO {
             return;
         }
@@ -2564,7 +2612,11 @@ unsafe fn detach_child_window_on_foreign_screen(native_window: id) {
             return;
         }
 
-        let _: () = msg_send![parent, removeChildWindow: native_window];
+        if drag.is_some() {
+            DRAGGED_CHILD.set(None);
+        } else {
+            let _: () = msg_send![parent, removeChildWindow: native_window];
+        }
         let _: () = msg_send![native_window, setExcludedFromWindowsMenu: NO];
 
         let visible: BOOL = msg_send![native_window, isVisible];
@@ -2578,6 +2630,9 @@ unsafe fn detach_child_window_on_foreign_screen(native_window: id) {
 }
 
 extern "C" fn window_did_change_key_status(this: &Object, selector: Sel, _: id) {
+    if selector == sel!(windowDidResignKey:) {
+        finish_child_drag(this as *const Object as id);
+    }
     let window_state = unsafe { get_window_state(this) };
     let lock = window_state.lock();
     let is_active = unsafe { lock.native_window.isKeyWindow() == YES };
@@ -2673,6 +2728,7 @@ extern "C" fn window_should_close(this: &Object, _: Sel, _: id) -> BOOL {
 }
 
 extern "C" fn close_window(this: &Object, _: Sel) {
+    finish_child_drag(this as *const Object as id);
     unsafe {
         let close_callback = {
             let window_state = get_window_state(this);
