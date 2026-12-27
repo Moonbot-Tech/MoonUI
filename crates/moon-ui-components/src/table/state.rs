@@ -21,6 +21,9 @@ use gpui::{
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SelectionMode {
     Column,
@@ -967,6 +970,10 @@ where
         self.set_selected_col(selected_col, cx);
     }
 
+    /// Selects the next column, or the next cell of the same row in cell selection mode.
+    ///
+    /// With nothing selected it starts at the first column or cell; past the last one it wraps to
+    /// the first only when `loop_selection` is on.
     pub(super) fn action_select_next_col(
         &mut self,
         _: &SelectNextColumn,
@@ -994,14 +1001,14 @@ where
         }
 
         // Column selection mode
-        let mut selected_col = self.selected_col.unwrap_or(0);
-        if selected_col < columns_count.saturating_sub(1) {
-            selected_col += 1;
-        } else {
-            if self.loop_selection {
-                selected_col = 0;
+        let selected_col = match self.selected_col {
+            Some(selected_col) if selected_col < columns_count.saturating_sub(1) => {
+                selected_col + 1
             }
-        }
+            Some(selected_col) if !self.loop_selection => selected_col,
+            // Wrap around, or start at the first column when none is selected
+            _ => 0,
+        };
 
         self.set_selected_col(selected_col, cx);
     }
