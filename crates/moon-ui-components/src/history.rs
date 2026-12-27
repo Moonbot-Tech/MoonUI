@@ -130,43 +130,33 @@ where
 
     /// Undo the last change and return the changes that were undone.
     pub fn undo(&mut self) -> Option<Vec<I>> {
-        if let Some(first_change) = self.undos.pop() {
-            let mut changes = vec![first_change.clone()];
-            // pick the next all changes with the same version
-            while self
-                .undos
-                .iter()
-                .filter(|c| c.version() == first_change.version())
-                .count()
-                > 0
-            {
-                let change = self.undos.pop().unwrap();
-                changes.push(change);
-            }
-
-            self.redos.extend(changes.clone());
-            Some(changes)
-        } else {
-            None
-        }
+        Self::move_last_group(&mut self.undos, &mut self.redos)
     }
 
     /// Redo the last undone change and return the changes that were redone.
     pub fn redo(&mut self) -> Option<Vec<I>> {
-        if let Some(first_change) = self.redos.pop() {
+        Self::move_last_group(&mut self.redos, &mut self.undos)
+    }
+
+    /// Move the last change of `from`, and every change down to the oldest one sharing its
+    /// version, onto `to`.
+    ///
+    /// Returns the moved changes in the order they were popped, or `None` when `from` is empty.
+    fn move_last_group(from: &mut Vec<I>, to: &mut Vec<I>) -> Option<Vec<I>> {
+        if let Some(first_change) = from.pop() {
             let mut changes = vec![first_change.clone()];
             // pick the next all changes with the same version
-            while self
-                .redos
+            while from
                 .iter()
                 .filter(|c| c.version() == first_change.version())
                 .count()
                 > 0
             {
-                let change = self.redos.pop().unwrap();
+                let change = from.pop().unwrap();
                 changes.push(change);
             }
-            self.undos.extend(changes.clone());
+
+            to.extend(changes.clone());
             Some(changes)
         } else {
             None
