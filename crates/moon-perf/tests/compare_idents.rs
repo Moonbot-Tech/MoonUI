@@ -91,3 +91,24 @@ fn an_ident_with_dots_is_compared() {
     );
     let _ = fs::remove_dir_all(manifest_dir.join("..").join(".."));
 }
+
+/// The crate docs promise that all files matching `.perf-runs/ident.*.json` are
+/// considered for each ident passed in. Catches picking the run a file belongs to
+/// with `if old .. else if new` again: with one ident on both sides the new run
+/// stays empty and the report says `(no matching tests)`.
+///
+/// Expected value by hand: both sides do 3 iterations in 2 ms, 1500 per second,
+/// so the shift is 1500 / 1500 - 1 = 0 in every column.
+#[test]
+fn a_run_compared_with_itself_matches_every_test() {
+    let (manifest_dir, runs_dir) = scratch("same");
+    fs::write(runs_dir.join("a.gpui.json"), run_json(3, 2)).unwrap();
+
+    let report = compare(&manifest_dir, "a", "a");
+
+    assert!(
+        report.contains("| average | ±↓ 0.0% | ±↓ 0.0% | ±↓ 0.0% |"),
+        "unexpected report:\n{report}"
+    );
+    let _ = fs::remove_dir_all(manifest_dir.join("..").join(".."));
+}

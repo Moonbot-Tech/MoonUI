@@ -293,7 +293,9 @@ fn compare_profiles(args: &[String]) {
 
             if run_ident == ident_old.as_str() {
                 read_into(&mut outputs_old);
-            } else if run_ident == ident_new.as_str() {
+            }
+            // Not `else if`: both idents may name the same run.
+            if run_ident == ident_new.as_str() {
                 read_into(&mut outputs_new);
             }
         }
