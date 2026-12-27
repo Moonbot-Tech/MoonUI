@@ -17,18 +17,21 @@ PNGs.
 
 ## Workflow
 
-Before a risky UI refactor:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\capture-gallery-snapshots.ps1 -UpdateBaseline
-```
-
-Only run `-UpdateBaseline` when the visual change is intentional and reviewed.
-
-After the refactor:
+Before a risky UI refactor, and again after it, compare with the committed
+goldens:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\capture-gallery-snapshots.ps1 -Compare
+```
+
+The run stops at the first page over the threshold. A page that already fails
+before the refactor is not caused by it.
+
+`-UpdateBaseline` overwrites the committed goldens. Run it only when the visual
+change is intentional and reviewed, and limit it to the page that changed:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\capture-gallery-snapshots.ps1 -UpdateBaseline -Pages Toggles
 ```
 
 The runner opens `moon-ui-gallery` once per theme, then the gallery switches
@@ -64,8 +67,11 @@ implementation.
 - White or transparent fill regressions.
 - Broken button/input/table colors.
 - Light-theme regressions hidden by the terminal dark palette.
-- Accidental size, radius, padding, and hover-state drift visible in the gallery.
+- Accidental size, radius, and padding drift visible in the gallery.
 - Components added to the manifest but forgotten in the gallery coverage test.
+
+Hover states are not covered: the runner hovers nothing on purpose, and no gallery
+page forces a hover state.
 
 ## Hard Rule
 
@@ -80,5 +86,6 @@ tools\run-component-guardrails.ps1
 powershell -ExecutionPolicy Bypass -File tools\capture-gallery-snapshots.ps1 -Compare
 ```
 
-If there is no local visual baseline yet, create it first with `-UpdateBaseline`
-before editing, then review and commit the generated baseline files deliberately.
+The baseline is already in the repo, so only a page with no golden yet needs
+`-UpdateBaseline` before `-Compare`. After an intentional change, review the updated
+PNGs and commit them with it.
