@@ -838,16 +838,19 @@ impl PathWithPosition {
         // in the future seems unlikely.
         static SUFFIX_RE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(ROW_COL_CAPTURE_REGEX).unwrap());
-        match SUFFIX_RE
-            .captures(maybe_file_name_with_row_col)
-            .map(|caps| caps.extract())
-        {
-            Some((_, [file_name, maybe_row, maybe_column])) => {
+        match SUFFIX_RE.captures(maybe_file_name_with_row_col) {
+            Some(caps) => {
+                let match_start = caps.get(0).unwrap().start();
+                let (_, [file_name, maybe_row, maybe_column]) = caps.extract();
                 let row = maybe_row.parse::<u32>().ok();
                 let column = maybe_column.parse::<u32>().ok();
 
-                let (_, suffix) = trimmed.split_once(file_name).unwrap();
-                let path_without_suffix = &trimmed[..trimmed.len() - suffix.len()];
+                // Every alternative of the regex starts with the file name, so the path ends
+                // where that name ends inside the last component. Searching the whole input for
+                // the name would stop at a directory that contains it, as in `app/app:10`.
+                let last_component_start = trimmed.rfind(maybe_file_name_with_row_col).unwrap();
+                let path_end = last_component_start + match_start + file_name.len();
+                let path_without_suffix = &trimmed[..path_end];
 
                 Self {
                     path: Path::new(path_without_suffix).to_path_buf(),

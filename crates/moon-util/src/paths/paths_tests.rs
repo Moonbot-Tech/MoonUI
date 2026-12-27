@@ -3,9 +3,41 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::{
-    PathStyle, component_matches_ignore_ascii_case, insert_subtree, natural_sort,
+    PathStyle, PathWithPosition, component_matches_ignore_ascii_case, insert_subtree, natural_sort,
     normalize_lexically, path_within_subtree,
 };
+
+/// Catches `PathWithPosition::parse_str` locating the file name by its first occurrence in the
+/// whole input, which cuts `app/app:10` at the directory and opens `app` instead of `app/app`.
+/// Expected values: the input minus its position suffix, as the method documents.
+#[test]
+fn parse_str_keeps_directories_that_contain_the_file_name() {
+    let cases = [
+        ("app/app:10", "app/app", Some(10), None),
+        ("app/app:10:3", "app/app", Some(10), Some(3)),
+        ("app/app(10,3)", "app/app", Some(10), Some(3)),
+        (
+            "main.rs.bak/main.rs:7",
+            "main.rs.bak/main.rs",
+            Some(7),
+            None,
+        ),
+        ("/tmp/m:5", "/tmp/m", Some(5), None),
+        // The file name recurs in the position suffix, not in a directory.
+        ("logs/1:1", "logs/1", Some(1), None),
+    ];
+    for (input, path, row, column) in cases {
+        assert_eq!(
+            PathWithPosition::parse_str(input),
+            PathWithPosition {
+                path: PathBuf::from(path),
+                row,
+                column,
+            },
+            "parsing {input}"
+        );
+    }
+}
 
 /// Catches `natural_sort` comparing a digit run past `u128::MAX` with a shorter one as plain
 /// strings, which ranks `file9` after `file1` followed by 40 zeros (9 < 10^40 by hand) and
