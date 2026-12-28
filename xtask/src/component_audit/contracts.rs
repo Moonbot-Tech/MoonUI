@@ -37,6 +37,23 @@ pub(super) fn contract_checks(root: &Path) -> Result<Vec<ContractCheck>> {
     let mirror_class_drift_issues = mirror_class_drift_issues(root, &components)?;
     let mut checks = vec![
         test_contract(
+            "theme_scope.subtree",
+            ContractSeverity::Critical,
+            &["a_scope_themes_its_child_and_its_popups"],
+            &tests,
+            "a subtree and its popups must share the local theme without affecting siblings",
+        ),
+        test_contract(
+            "theme_scope.window",
+            ContractSeverity::Critical,
+            &[
+                "windows_with_their_own_configs_keep_palette_rem_and_zoom",
+                "installing_an_app_theme_leaves_an_override_in_place",
+            ],
+            &tests,
+            "window overrides must keep their palette, rem size and zoom across app theme changes",
+        ),
+        test_contract(
             "button.click",
             ContractSeverity::Critical,
             &["test_button_clickable_logic"],

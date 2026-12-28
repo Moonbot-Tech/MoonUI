@@ -791,6 +791,20 @@
       "contracts": ["window_frame.visual_types", "gallery.visual_coverage"]
     },
     {
+      "concept": "theme_scope",
+      "class": "Forged",
+      "behavior_source": "Moon theme override of one window or one subtree",
+      "theme_source": "MoonTheme tokens",
+      "public_path": "moon_ui::MoonThemeScope",
+      "upstream_ref": null,
+      "fork_reason": "Moon owns theme resolution for windows, subtrees and their overlays",
+      "contracts": [
+        "theme_scope.subtree",
+        "theme_scope.window",
+        "gallery.visual_coverage"
+      ]
+    },
+    {
       "concept": "palette",
       "class": "Internal",
       "behavior_source": "Moon palette tokens",

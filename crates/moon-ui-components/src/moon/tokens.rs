@@ -68,7 +68,7 @@ pub struct MoonPalette {
     pub yellow: u32,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonMetrics {
     pub header_top_h: f32,

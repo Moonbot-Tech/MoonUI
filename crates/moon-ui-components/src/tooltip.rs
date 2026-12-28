@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, Bounds, Context, Display, Element, ElementId,
@@ -13,6 +13,7 @@ use crate::{
     h_flex,
     kbd::Kbd,
     layer::LAYER_TOOLTIP,
+    moon::{MoonThemeScope, ThemeOverride},
     root::Root,
     text::Text,
 };
@@ -350,11 +351,54 @@ impl IntoElement for TooltipOverlayPositioner {
     }
 }
 
+/// A pending hover and the newly rendered trigger share the same scope cell.
+type TooltipScope = Rc<RefCell<TriggerTheme>>;
+
+/// Publication happens after overlay layout and may run more than once in a draw.
+pub(crate) struct TriggerTheme {
+    current: Rc<ThemeOverride>,
+    painted: Option<Rc<ThemeOverride>>,
+    pending: bool,
+    hover_epoch: Option<usize>,
+}
+
 /// Content for a managed tooltip.
 #[derive(Clone)]
 pub(crate) struct TooltipContent {
     pub build: Rc<dyn Fn(&mut Window, &mut App) -> AnyView>,
     pub trigger_bounds: Bounds<Pixels>,
+    pub theme_scope: Option<TooltipScope>,
+}
+
+/// A managed hover belongs to the host, independent of its private scope cache.
+struct TooltipHover {
+    owner: GlobalElementId,
+    content: TooltipContent,
+}
+
+impl TooltipHover {
+    /// A sibling may have entered before the old trigger receives its leave event.
+    fn hover(&self, hovered: bool, window: &mut Window, cx: &mut App) {
+        let Some(overlay) = Root::tooltip_overlay(window, cx) else {
+            return;
+        };
+        overlay.update(cx, |overlay, cx| {
+            if hovered {
+                overlay.request_show(self.content.clone(), window, cx);
+                overlay.hover_owner = Some(self.owner.clone());
+                if let Some(cell) = &self.content.theme_scope {
+                    cell.borrow_mut().hover_epoch = Some(overlay.epoch);
+                }
+            } else if self
+                .content
+                .theme_scope
+                .as_ref()
+                .is_none_or(|cell| cell.borrow_mut().hover_epoch.take() == Some(overlay.epoch))
+            {
+                overlay.request_hide(window, cx);
+            }
+        });
+    }
 }
 
 /// Manages tooltip lifecycle: delay, grace period, animations, and rendering.
@@ -363,6 +407,8 @@ pub(crate) struct TooltipContent {
 /// via [`ManagedTooltipExt::managed_tooltip`] which calls into this overlay.
 pub struct TooltipOverlay {
     content: Option<TooltipContent>,
+    /// The host path of the active hover, including the delay before content exists.
+    hover_owner: Option<GlobalElementId>,
     prev_trigger_bounds: Option<Bounds<Pixels>>,
     epoch: usize,
     had_recent_tooltip: bool,
@@ -374,9 +420,11 @@ pub struct TooltipOverlay {
 }
 
 impl TooltipOverlay {
+    /// Create an idle overlay with no pending hover or animation.
     pub fn new() -> Self {
         Self {
             content: None,
+            hover_owner: None,
             prev_trigger_bounds: None,
             epoch: 0,
             had_recent_tooltip: false,
@@ -385,6 +433,14 @@ impl TooltipOverlay {
             _show_task: None,
             _hide_task: None,
         }
+    }
+
+    /// Only the currently visible trigger can request an overlay redraw.
+    fn shows_scope(&self, cell: &TooltipScope) -> bool {
+        self.content
+            .as_ref()
+            .and_then(|c| c.theme_scope.as_ref())
+            .is_some_and(|shown| Rc::ptr_eq(shown, cell))
     }
 
     fn next_epoch(&mut self) -> usize {
@@ -402,6 +458,9 @@ impl TooltipOverlay {
     ) {
         // Cancel any pending hide
         self._hide_task = None;
+        // Direct overlay requests have no host. Managed hovers attach theirs on return.
+        self.hover_owner = None;
+        let epoch = self.next_epoch();
 
         let was_visible = self.content.is_some();
         let in_grace = self.had_recent_tooltip;
@@ -416,7 +475,6 @@ impl TooltipOverlay {
             cx.notify();
         } else {
             // New: delay then show with slideDown
-            let epoch = self.next_epoch();
             let content = content.clone();
             self._show_task = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(SHOW_DELAY).await;
@@ -440,6 +498,7 @@ impl TooltipOverlay {
     pub(crate) fn request_hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Cancel any pending show
         self._show_task = None;
+        self.hover_owner = None;
 
         if self.content.is_none() {
             return;
@@ -468,6 +527,7 @@ impl TooltipOverlay {
         }
     }
 
+    /// Forget the running hover and all timers. Return whether the overlay needs a redraw.
     fn clear_state(&mut self) -> bool {
         let changed = self.content.is_some()
             || self.prev_trigger_bounds.is_some()
@@ -477,6 +537,7 @@ impl TooltipOverlay {
             || self._hide_task.is_some();
 
         self.content = None;
+        self.hover_owner = None;
         self.prev_trigger_bounds = None;
         self.had_recent_tooltip = false;
         self.is_switching = false;
@@ -488,12 +549,22 @@ impl TooltipOverlay {
 }
 
 impl Render for TooltipOverlay {
+    /// Resolve the trigger's latest scope at display time, after the hover delay.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(content) = self.content.as_ref() else {
             return div().into_any_element();
         };
 
-        let content_view = (content.build)(window, cx);
+        let content_view = if let Some(cell) = &content.theme_scope {
+            let scope = cell.borrow().current.clone();
+            cell.borrow_mut().painted = Some(scope.clone());
+            MoonThemeScope::build_overlay(scope, window, cx, |window, cx| {
+                (content.build)(window, cx)
+            })
+            .into_any_element()
+        } else {
+            (content.build)(window, cx).into_any_element()
+        };
         let trigger_bounds = content.trigger_bounds;
         let animation_epoch = self.animation_epoch;
         let is_switching = self.is_switching;
@@ -591,43 +662,185 @@ impl ComponentTooltip {
 
 // ── Internal managed tooltip trait ──────────────────────────────────────────
 
+/// Compare the final publication with what was drawn, once per visible trigger per update.
+fn check_tooltip_theme(cell: TooltipScope, overlay: gpui::Entity<TooltipOverlay>, cx: &mut App) {
+    let mut theme = cell.borrow_mut();
+    theme.pending = false;
+    if let Some(painted) = &theme.painted
+        && !painted.same_theme(&theme.current)
+        && overlay.read(cx).shows_scope(&cell)
+    {
+        cx.notify(overlay.entity_id());
+    }
+}
+
+/// Keep the scope key private to the tooltip so matching child ids remain independent.
+fn publish_tooltip_scope(
+    scope: Rc<ThemeOverride>,
+    owner: &GlobalElementId,
+    window: &mut Window,
+    cx: &mut App,
+) -> TooltipScope {
+    let key = scope
+        .scope_key
+        .clone()
+        .expect("a trigger captures only a subtree");
+    window.with_global_id(key, |id, window| {
+        window.with_element_state::<TooltipScope, _>(id, |previous, window| {
+            let cell = previous.unwrap_or_else(|| {
+                // A new scope may resize its host. Another row can occupy the old bounds.
+                let hover_epoch = Root::tooltip_overlay(window, cx).and_then(|overlay| {
+                    let overlay = overlay.read(cx);
+                    (overlay.hover_owner.as_ref() == Some(owner)).then_some(overlay.epoch)
+                });
+                Rc::new(RefCell::new(TriggerTheme {
+                    current: scope.clone(),
+                    painted: None,
+                    pending: false,
+                    hover_epoch,
+                }))
+            });
+            let mut theme = cell.borrow_mut();
+            if !Rc::ptr_eq(&theme.current, &scope) {
+                theme.current = scope;
+                if !theme.pending
+                    && theme.painted.is_some()
+                    && let Some(overlay) = Root::tooltip_overlay(window, cx)
+                    && overlay.read(cx).shows_scope(&cell)
+                {
+                    theme.pending = true;
+                    let trigger = cell.clone();
+                    cx.defer(move |cx| check_tooltip_theme(trigger, overlay, cx));
+                }
+            }
+            drop(theme);
+            (cell.clone(), cell)
+        })
+    })
+}
+
+/// One absolute measurement child. Only a scoped trigger needs its own hover target.
+struct TooltipTrigger {
+    build: Rc<dyn Fn(&mut Window, &mut App) -> AnyView>,
+    unscoped: Rc<RefCell<Option<TooltipHover>>>,
+}
+
+impl IntoElement for TooltipTrigger {
+    type Element = Self;
+
+    /// Keep the host id path intact.
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for TooltipTrigger {
+    type RequestLayoutState = Option<Rc<ThemeOverride>>;
+    type PrepaintState = Option<(gpui::Hitbox, TooltipScope, TooltipHover)>;
+
+    /// The measurement child has no persistent element state.
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    /// The measurement child has no independent inspector location.
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    /// Auto insets preserve the original unscoped anchor. Pin the scoped hitbox to
+    /// the host's padding box so leading padding cannot shift it past the opposite edge.
+    /// The host's border stays outside it: a pointer resting there opens no tooltip.
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let scope = ThemeOverride::current_scope(cx);
+        let mut style = Style {
+            position: Position::Absolute,
+            size: Size::full(),
+            ..Style::default()
+        };
+        if scope.is_some() {
+            style.inset = gpui::Edges::<gpui::Length>::zero();
+        }
+        (window.request_layout(style, [], cx), scope)
+    }
+
+    /// Capture the same host path with or without a scope, before pushing its private key.
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        scope: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let mut hover = TooltipHover {
+            owner: window.with_global_id("managed-tooltip".into(), |id, _| id.clone()),
+            content: TooltipContent {
+                build: self.build.clone(),
+                trigger_bounds: bounds,
+                theme_scope: None,
+            },
+        };
+        let Some(scope) = scope.take() else {
+            *self.unscoped.borrow_mut() = Some(hover);
+            return None;
+        };
+        let cell = publish_tooltip_scope(scope, &hover.owner, window, cx);
+        hover.content.theme_scope = Some(cell.clone());
+        let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+        Some((hitbox, cell, hover))
+    }
+
+    /// Matching child ids share the host hover bit, so scoped triggers track their own.
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        scoped: &mut Self::PrepaintState,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some((hitbox, cell, trigger)) = scoped.take() else {
+            return;
+        };
+        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() {
+                let hovered = event.pressed_button.is_none()
+                    && !cx.has_active_drag()
+                    && hitbox.is_hovered(window);
+                if hovered != cell.borrow().hover_epoch.is_some() {
+                    trigger.hover(hovered, window, cx);
+                }
+            }
+        });
+    }
+}
+
 pub(crate) trait ManagedTooltipExt:
-    StatefulInteractiveElement + crate::ElementExt + Sized
+    StatefulInteractiveElement + ParentElement + Sized
 {
+    /// Let the host track unscoped hover and the measurement child handle scoped hover.
     fn managed_tooltip(
         self,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
-        let build_tooltip = Rc::new(build_tooltip);
-        let trigger_bounds_cell: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-        let bounds_writer = trigger_bounds_cell.clone();
-
-        self.on_prepaint(move |bounds, _, _| {
-            bounds_writer.set(bounds);
+        let trigger = Rc::new(RefCell::new(None));
+        self.child(TooltipTrigger {
+            build: Rc::new(build_tooltip),
+            unscoped: trigger.clone(),
         })
-        .on_hover({
-            let trigger_bounds_cell = trigger_bounds_cell.clone();
-            let build_tooltip = build_tooltip.clone();
-            move |hovered, window, cx| {
-                if let Some(overlay) = Root::tooltip_overlay(window, cx) {
-                    if *hovered {
-                        let bounds = trigger_bounds_cell.get();
-                        overlay.update(cx, |o: &mut TooltipOverlay, cx| {
-                            o.request_show(
-                                TooltipContent {
-                                    build: build_tooltip.clone(),
-                                    trigger_bounds: bounds,
-                                },
-                                window,
-                                cx,
-                            );
-                        });
-                    } else {
-                        overlay.update(cx, |o: &mut TooltipOverlay, cx| {
-                            o.request_hide(window, cx);
-                        });
-                    }
-                }
+        .on_hover(move |hovered, window, cx| {
+            if let Some(host) = trigger.borrow().as_ref() {
+                host.hover(*hovered, window, cx);
             }
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -640,17 +853,19 @@ pub(crate) trait ManagedTooltipExt:
     }
 }
 
-impl<E: StatefulInteractiveElement + crate::ElementExt> ManagedTooltipExt for E {}
+impl<E: StatefulInteractiveElement + ParentElement> ManagedTooltipExt for E {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::size;
 
+    /// Build an unscoped tooltip for lifecycle tests.
     fn test_content(bounds: Bounds<Pixels>) -> TooltipContent {
         TooltipContent {
             build: Rc::new(|window, cx| Tooltip::new("Test tooltip").build(window, cx)),
             trigger_bounds: bounds,
+            theme_scope: Default::default(),
         }
     }
 

@@ -157,6 +157,40 @@ Two rules bind a new bundled palette:
   mid-tone surface. Fix legibility in the palette's own tokens, never by adding a
   third colour table for consumers to branch on.
 
+### A theme for one window or one subtree
+
+Call `MoonTheme::set_window_config(window, Some(config), cx)` to give one window
+its own theme. Pass `None` to follow the app again. A change during drawing
+takes effect on the next frame. Setting the same normalised configuration
+again requests no frame.
+
+Within a window, `MoonThemeScope::new(config).child(view)` sets the font
+family, text colour and rem size for its descendants. The scope paints no
+background and keeps the window's zoom. Give each scope in a loop a stable
+`.id(..)` so siblings have separate caches and tooltip triggers even when
+they share a call site. Adding or removing a scope preserves child ids.
+
+`MoonTheme::global(cx)`, `MoonTheme::active_tokens(cx)`, `MoonPalette::active(cx)`
+and `cx.theme()` resolve the innermost scope, then the current window, then
+the app. Build theme-dependent children in a view or `RenderOnce`. An
+expression evaluated before the call to `.child(..)` sees the outer theme.
+Input handlers registered inside the scope inherit it, including text
+composition. Focus and blur subscriptions belong to the window.
+
+Popovers, dropdowns, tooltips and context menus opened in a scope use its
+theme. A hovered managed tooltip follows a configuration change immediately,
+but picks up an added or removed scope on the next hover.
+A GPUI tooltip's builder runs in the window context, so resolve its
+colours in the tooltip view's render method. Dialogs, sheets, notifications,
+native fallback menus, prompts and drag previews use the window theme. Wrap
+a dialog or sheet body in its own scope to change it.
+
+App theme writers such as `install_config`, `set_mode` and `global_mut` still
+change the app theme. Read `cx.global::<MoonTheme>()` when editing the
+installed app configuration from an overridden window. A read-only window
+handle lookup keeps the caller's theme. Use a window update to read the
+target's theme.
+
 ## Real Component Requirement
 
 A component is not considered implemented in the palette merely because:

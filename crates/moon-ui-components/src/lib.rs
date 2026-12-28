@@ -109,6 +109,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub fn init(cx: &mut App) {
     fonts::init(cx);
     theme::init(cx);
+    moon::init_theme_overrides(cx);
     global_state::init(cx);
     #[cfg(any(feature = "inspector", debug_assertions))]
     inspector::init(cx);

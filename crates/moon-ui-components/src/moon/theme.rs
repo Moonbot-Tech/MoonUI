@@ -12,8 +12,12 @@ use super::{
 };
 use crate::theme::{Theme as BaseTheme, ThemeColor, ThemeMode as BaseThemeMode};
 
+mod scope;
+pub use scope::MoonThemeScope;
+pub(crate) use scope::{ThemeOverride, init_theme_overrides};
+
 /// Geometry, text scaling and the preferred component size tier for a theme.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonScale {
     /// Multiplies component geometry: control heights, gaps, paddings and hit areas.
@@ -51,7 +55,7 @@ pub struct MoonTextMetrics {
     pub line_height: f32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonTypography {
     pub font_family: SharedString,
@@ -73,7 +77,7 @@ impl Default for MoonTypography {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonThemeTokens {
     /// The manner in which this side draws depth; [`MoonSkin::Flat`] unless the theme names one.
@@ -377,7 +381,7 @@ impl MoonThemeTokens {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MoonThemeConfig {
     pub mode: ThemeMode,
@@ -608,10 +612,8 @@ impl MoonTheme {
         }
     }
 
-    /// Install `config` as the active theme and re-render every open window.
-    ///
-    /// The refresh is what carries a changed [`MoonScale::zoom`] to windows other than the one
-    /// the caller is in: each `MoonRoot` applies the theme's zoom to its window on render.
+    /// Install the app theme and refresh all windows, preserving their individual overrides.
+    /// Each Moon root applies its resolved zoom when it renders.
     pub fn install_config(config: MoonThemeConfig, cx: &mut App) {
         let theme = Self::from_config(config);
         theme.sync_base_theme(cx);
@@ -630,20 +632,23 @@ impl MoonTheme {
         Ok(())
     }
 
+    /// Resolve the innermost scope, then the current window, then the installed app theme.
+    /// Use `cx.global::<MoonTheme>()` to read the installed app theme directly.
     pub fn global(cx: &App) -> Option<&Self> {
-        cx.try_global::<Self>()
+        ThemeOverride::current(cx)
+            .map(|theme| &theme.moon)
+            .or_else(|| cx.try_global::<Self>())
     }
 
-    /// The window content zoom of the active theme, `1.0` when no theme is installed.
-    ///
-    /// Read directly from the global rather than through [`Self::active_tokens`], because
-    /// `MoonRoot` asks every frame and the tokens clone two `SharedString`s.
+    /// Read the current window's configured zoom without cloning tokens. Scopes inherit
+    /// that zoom. With no theme installed the default is `1.0`.
     pub fn content_zoom(cx: &App) -> f32 {
-        cx.try_global::<Self>()
+        Self::global(cx)
             .map(|theme| theme.scale.zoom)
             .unwrap_or(1.0)
     }
 
+    /// Mutate the app theme even when called inside a window or subtree override.
     pub fn global_mut(cx: &mut App) -> &mut Self {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
@@ -651,6 +656,7 @@ impl MoonTheme {
         cx.global_mut::<Self>()
     }
 
+    /// Switch the app's mode and refresh windows without changing their overrides.
     pub fn set_mode(mode: ThemeMode, cx: &mut App) {
         let config = {
             let theme = Self::global_mut(cx);
@@ -663,8 +669,9 @@ impl MoonTheme {
         cx.refresh_windows();
     }
 
+    /// Return the resolved scope, window or app tokens, falling back to default tokens.
     pub fn active_tokens(cx: &App) -> MoonThemeTokens {
-        cx.try_global::<Self>()
+        Self::global(cx)
             .map(|theme| theme.tokens())
             .unwrap_or_default()
     }
@@ -680,13 +687,17 @@ impl MoonTheme {
         }
     }
 
+    /// Synchronize the shared base theme on an app-wide write.
     fn sync_base_theme(&self, cx: &mut App) {
         if !cx.has_global::<BaseTheme>() {
             cx.set_global(BaseTheme::default());
         }
-        let tokens = self.tokens();
-        let base = BaseTheme::global_mut(cx);
+        self.apply_to_base(BaseTheme::global_mut(cx));
+    }
 
+    /// Project Moon-owned fields onto a base theme while retaining its app-owned settings.
+    fn apply_to_base(&self, base: &mut BaseTheme) {
+        let tokens = self.tokens();
         base.mode = match self.mode {
             ThemeMode::Light => BaseThemeMode::Light,
             ThemeMode::Dark | ThemeMode::System => BaseThemeMode::Dark,
