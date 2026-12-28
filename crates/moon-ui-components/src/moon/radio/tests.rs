@@ -137,7 +137,8 @@ fn radio_focus_ring_surrounds_the_circle_without_moving_layout(cx: &mut TestAppC
         let label_before = cx.debug_bounds("radio:label").expect("label must render");
         assert!(cx.debug_bounds("radio:focus-ring").is_none());
 
-        // The checkbox comes first in the harness, so the second stop is the radio.
+        // This harness has no Root to handle Tab, so advance the two stops explicitly.
+        cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             window.focus_next(cx);
             window.focus_next(cx);
@@ -206,7 +207,7 @@ fn pressing_a_radio_focuses_it_and_the_keyboard_selects(cx: &mut TestAppContext)
     let label = cx.debug_bounds("first:label").expect("label must render");
     cx.simulate_click(label.center(), Modifiers::none());
     cx.run_until_parked();
-    assert!(cx.debug_bounds("first:focus-ring").is_some());
+    assert!(cx.debug_bounds("first:focus-ring").is_none());
     assert_eq!(&*changes.borrow(), &[("first", true)]);
 
     cx.simulate_keystrokes("tab");

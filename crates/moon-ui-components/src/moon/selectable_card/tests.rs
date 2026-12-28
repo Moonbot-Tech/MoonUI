@@ -35,6 +35,25 @@ fn only_the_selected_card_takes_the_accent_border() {
     }
 }
 
+/// Feeding raw focus to either skin would paint an extra shadow when the pointer
+/// presses an unselected card, even though its selected state has not changed.
+#[test]
+fn pressing_a_card_keeps_its_resting_shadows() {
+    use crate::moon::MoonThemeConfig;
+    use crate::moon::button::scene_probe::{Pointer, painted};
+
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+        MoonThemeConfig::moon_obsidian(),
+    ] {
+        let card = || MoonSelectableCard::new("card").on_click(|_, _, _| {});
+        let idle = painted(config.clone(), Pointer::Away, card);
+        let pressed = painted(config, Pointer::Pressed, card);
+        assert_eq!(pressed.shadows, idle.shadows);
+    }
+}
+
 /// Root view with one enabled and one disabled card inside a clickable ancestor.
 struct CardHarness {
     clicks: Rc<RefCell<Vec<&'static str>>>,

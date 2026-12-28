@@ -96,6 +96,37 @@ impl gpui::Render for ButtonHarness {
     }
 }
 
+/// Preventing mouse focus does not clear an existing keyboard focus. Painting a ring for
+/// every focused button would leave it visible after clicking the same button.
+#[gpui::test]
+fn clicking_a_keyboard_focused_button_hides_its_ring(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        let bounds = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let window = cx.add_window(|_, _| ButtonHarness {
+            build: Box::new(|| {
+                MoonButton::new("probe")
+                    .label("Save")
+                    .on_click(|_, _, _| {})
+            }),
+            bounds: bounds.clone(),
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("control-focus-ring").is_some());
+        let center = bounds.borrow()[0].center();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        assert!(cx.debug_bounds("control-focus-ring").is_none());
+    }
+}
+
 /// Lay the built button out in a real window and return its box.
 fn laid_out_bounds(
     cx: &mut gpui::TestAppContext,

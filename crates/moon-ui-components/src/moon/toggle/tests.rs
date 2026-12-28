@@ -557,9 +557,11 @@ fn toggle_with_empty_label_renders_only_its_track(cx: &mut gpui::TestAppContext)
     assert!(cx.debug_bounds("sized:label").is_none());
 }
 
-struct ToggleHarness;
+/// Two tab stops, with the first reporting every change to the test.
+struct ToggleHarness(std::rc::Rc<std::cell::RefCell<Vec<bool>>>);
 
 impl gpui::Render for ToggleHarness {
+    /// Render both toggles in the test window with independent internal state.
     fn render(
         &mut self,
         _: &mut gpui::Window,
@@ -567,38 +569,60 @@ impl gpui::Render for ToggleHarness {
     ) -> impl gpui::IntoElement {
         use gpui::ParentElement as _;
 
-        gpui::div().child(MoonToggle::new("probe"))
+        let changes = self.0.clone();
+        gpui::div()
+            .child(MoonToggle::new("probe").on_change(move |value, _, _| {
+                changes.borrow_mut().push(*value);
+            }))
+            .child(MoonToggle::new("next"))
     }
 }
 
-/// Breakage 5 (band C) -- clicking an enabled toggle must call `focus_handle.focus(window, cx)`
-/// explicitly inside `on_mouse_down`. GPUI's auto-focus-on-press listener never fires here because
-/// the same handler calls `stop_propagation` + `prevent_default` (needed so the terminal's header
-/// keeps working), which is enough for the checkbox but silently swallows focus for the toggle. A
-/// plausible future edit deletes the explicit call believing `track_focus` alone is enough; the
-/// consequence is silent -- nothing crashes, but the ring never appears on click and keyboard users
-/// lose the tab anchor.
+/// Painting every focused toggle leaves a ring after a click. Dropping click focus instead
+/// would break Space and leave Tab without its starting point.
 #[gpui::test]
-fn click_focuses_toggle_so_the_ring_appears(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext as _;
+fn toggle_click_keeps_focus_but_only_keyboard_shows_the_ring(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, KeyUpEvent, Keystroke, Modifiers};
 
     cx.update(crate::init);
-    let window = cx.add_window(|window, cx| {
-        let view = cx.new(|_| ToggleHarness);
-        crate::Root::new(view, window, cx).bordered(false)
-    });
-    let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("probe:focus-ring").is_none());
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|_| ToggleHarness(changes.clone()));
+            crate::Root::new(view, window, cx).bordered(false)
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let track = cx.debug_bounds("probe:track").expect("track must render");
+        let press = |cx: &mut gpui::VisualTestContext, key: &str| {
+            cx.simulate_keystrokes(key);
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+        };
 
-    let track = cx.debug_bounds("probe:track").expect("track must render");
-    cx.simulate_click(track.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+        cx.simulate_click(track.center(), Modifiers::none());
+        assert!(cx.debug_bounds("probe:focus-ring").is_none());
+        press(&mut cx, "space");
+        assert_eq!(&*changes.borrow(), &[true, false]);
+        assert!(cx.debug_bounds("probe:focus-ring").is_some());
 
-    assert!(
-        cx.debug_bounds("probe:focus-ring").is_some(),
-        "click must explicitly focus the toggle so the ring renders"
-    );
+        cx.simulate_click(track.center(), Modifiers::none());
+        assert!(cx.debug_bounds("probe:focus-ring").is_none());
+        cx.simulate_keystrokes("tab");
+        assert!(cx.debug_bounds("probe:focus-ring").is_none());
+        assert!(cx.debug_bounds("next:focus-ring").is_some());
+        cx.simulate_keystrokes("shift-tab");
+        assert!(cx.debug_bounds("probe:focus-ring").is_some());
+        assert!(cx.debug_bounds("next:focus-ring").is_none());
+        press(&mut cx, "space");
+        press(&mut cx, "enter");
+        assert_eq!(&*changes.borrow(), &[true, false, true, false, true]);
+    }
 }
 
 /// Catches the slim variant drifting from its reviewed reference (Sm 32x16 track under a 16px

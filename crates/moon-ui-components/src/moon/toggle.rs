@@ -508,9 +508,8 @@ struct TogglePaint {
     rides: bool,
     checked: bool,
     disabled: bool,
-    /// Whether the toggle has focus, and the colour its ring draws in: the tone accent it has
-    /// always drawn, Info where no tone is set, until the ring has a colour of its own.
-    focused: bool,
+    /// Only keyboard focus draws a ring, in the toggle's tone or Info by default.
+    focus_visible: bool,
     ring_accent: Hsla,
     /// How far the track drops to sit on the first line of the text beside it, or `None` where
     /// there is no text.
@@ -676,7 +675,7 @@ impl TogglePaint {
                     })
                     .child(self.thumb(travel, shadow)),
             )
-            .when(self.focused, |this| {
+            .when(self.focus_visible, |this| {
                 this.child(
                     div()
                         .debug_selector(|| ring_selector)
@@ -694,6 +693,7 @@ impl TogglePaint {
 }
 
 impl RenderOnce for MoonToggle {
+    /// Render the toggle with the window's input modality and the active theme.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state_id = ElementId::from(self.id.clone());
         let state = window.use_keyed_state(state_id, cx, |_, _| MoonToggleState {
@@ -772,7 +772,7 @@ impl RenderOnce for MoonToggle {
             rides: self.variant.thumb_rides_track(),
             checked,
             disabled,
-            focused: focus_handle.is_focused(window),
+            focus_visible: focus_handle.is_focused(window) && window.last_input_was_keyboard(),
             ring_accent: rgba_from(self.tone.unwrap_or(MoonTone::Info).color(p), 1.0),
             box_offset: has_text.then(|| choice.box_offset()),
             facet,

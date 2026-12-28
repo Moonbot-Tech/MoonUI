@@ -175,12 +175,12 @@
       "local_paths": [
         "checkbox.rs"
       ],
-      "local_hash": "cc7339e30bb989a7",
+      "local_hash": "68e6ace32c78749a",
       "local_files": [
         {
           "path": "checkbox.rs",
-          "hash": "218ded4eca4cf0ee",
-          "bytes": 56594
+          "hash": "2856b4fd93eb7026",
+          "bytes": 56705
         }
       ],
       "donor_hash": "c665cd46d9f5aa2a",
