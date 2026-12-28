@@ -377,7 +377,8 @@ struct TooltipHover {
 }
 
 impl TooltipHover {
-    /// A sibling may have entered before the old trigger receives its leave event.
+    /// Show this trigger's tooltip on entry. On leave, only its own pending or visible
+    /// tooltip may be hidden, since a sibling may already have entered in the same window.
     fn hover(&self, hovered: bool, window: &mut Window, cx: &mut App) {
         let Some(overlay) = Root::tooltip_overlay(window, cx) else {
             return;
@@ -389,12 +390,10 @@ impl TooltipHover {
                 if let Some(cell) = &self.content.theme_scope {
                     cell.borrow_mut().hover_epoch = Some(overlay.epoch);
                 }
-            } else if self
-                .content
-                .theme_scope
-                .as_ref()
-                .is_none_or(|cell| cell.borrow_mut().hover_epoch.take() == Some(overlay.epoch))
-            {
+            } else if self.content.theme_scope.as_ref().map_or_else(
+                || overlay.hover_owner.as_ref() == Some(&self.owner),
+                |cell| cell.borrow_mut().hover_epoch.take() == Some(overlay.epoch),
+            ) {
                 overlay.request_hide(window, cx);
             }
         });
