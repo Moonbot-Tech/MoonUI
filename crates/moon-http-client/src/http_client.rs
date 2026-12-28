@@ -172,10 +172,14 @@ pub struct HttpClientWithProxy {
 }
 
 impl HttpClientWithProxy {
-    /// Returns a new [`HttpClientWithProxy`] with the given proxy URL.
+    /// Returns a new [`HttpClientWithProxy`] that wraps `client` with the given proxy URL.
+    ///
+    /// A scheme-less `proxy.example:3128` is read as an HTTP proxy, as [`read_proxy_from_env`]
+    /// reads it. When `proxy_url` is `None` or does not parse, the proxy comes from the
+    /// environment.
     pub fn new(client: Arc<dyn HttpClient>, proxy_url: Option<String>) -> Self {
         let proxy_url = proxy_url
-            .and_then(|proxy| proxy.parse().ok())
+            .and_then(|proxy| parse_proxy_value(&proxy))
             .or_else(read_proxy_from_env);
 
         Self::new_url(client, proxy_url)
@@ -363,14 +367,15 @@ pub fn read_proxy_from_env() -> Option<Url> {
     ENV_VARS
         .iter()
         .find_map(|var| std::env::var(var).ok().filter(|value| !value.is_empty()))
-        .and_then(|env| parse_proxy_env_value(&env))
+        .and_then(|env| parse_proxy_value(&env))
 }
 
-/// Parses one proxy variable's value. A scheme-less `host:port` such as `proxy.example:3128`
-/// parses as a URL whose scheme is `proxy.example` and which has no host; curl treats such a value
-/// as an HTTP proxy, so only that host-less case is retried with `http://` prepended. A value that
-/// parses with a host, or fails to parse, keeps its result unchanged.
-fn parse_proxy_env_value(value: &str) -> Option<Url> {
+/// Parses a proxy taken from a variable or passed by a caller. A scheme-less `host:port` such as
+/// `proxy.example:3128` parses as a URL whose scheme is `proxy.example` and which has no host;
+/// curl treats such a value as an HTTP proxy, so only that host-less case is retried with
+/// `http://` prepended. A value that parses with a host, or fails to parse, keeps its result
+/// unchanged.
+fn parse_proxy_value(value: &str) -> Option<Url> {
     let url: Url = value.parse().ok()?;
     if url.host().is_none()
         && !value.contains("://")
