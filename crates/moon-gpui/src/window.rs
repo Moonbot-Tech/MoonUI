@@ -1,5 +1,6 @@
 #[cfg(debug_assertions)]
 use crate::Inspector;
+use crate::ambient::AmbientValue;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds, BoxShadow, Capslock,
@@ -892,10 +893,27 @@ pub(crate) struct TooltipBounds {
 pub(crate) struct TooltipRequest {
     id: TooltipId,
     tooltip: AnyTooltip,
+    scope: Option<TooltipScope>,
+}
+
+/// A pending theme change may also change rem size without changing the viewport.
+#[derive(Clone, Copy)]
+struct PendingGeometry {
+    zoom: f32,
+    rem: Option<Pixels>,
+}
+
+/// Inherited drawing state from a scoped tooltip trigger.
+#[derive(Clone)]
+struct TooltipScope {
+    value: AmbientValue,
+    rem_size: Pixels,
+    text_style_stack: Vec<TextStyleRefinement>,
 }
 
 pub(crate) struct DeferredDraw {
     current_view: EntityId,
+    ambient_scope: Option<AmbientValue>,
     priority: usize,
     parent_node: DispatchNodeId,
     element_id_stack: SmallVec<[ElementId; 32]>,
@@ -1238,6 +1256,10 @@ type WindowCloseCallback = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
+    /// Persistent window snapshot, sampled at the start of each update and draw.
+    pub(crate) ambient: Option<AmbientValue>,
+    /// Active subtree, visible to registration methods without an App argument.
+    pub(crate) ambient_scope: Option<AmbientValue>,
     pub(crate) invalidator: WindowInvalidator,
     pub(crate) removed: bool,
     should_close: RefCell<Option<WindowCloseCallback>>,
@@ -1289,8 +1311,8 @@ pub struct Window {
     /// space: `viewport_size` is the platform content size divided by this, pointer input is
     /// divided by it on entry, and coordinates handed back to the platform are multiplied.
     content_zoom: f32,
-    /// A zoom requested while a frame was being drawn; applied at the top of the next `draw`.
-    pending_content_zoom: Option<f32>,
+    /// Apply both metrics at the start of the next draw, before bounds observers.
+    pending_geometry: Option<PendingGeometry>,
     pub(crate) bounds_observers: SubscriberSet<(), AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SubscriberSet<(), AnyObserver>,
@@ -1494,6 +1516,7 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
 }
 
 impl Window {
+    /// Create a platform window with no theme override or active subtree.
     pub(crate) fn new(
         handle: AnyWindowHandle,
         options: WindowOptions,
@@ -1890,6 +1913,8 @@ impl Window {
 
         Ok(Window {
             handle,
+            ambient: None,
+            ambient_scope: None,
             invalidator,
             removed: false,
             should_close: RefCell::new(None),
@@ -1930,7 +1955,7 @@ impl Window {
             // A window opens unzoomed, so the platform's content size and mouse position above
             // are already content space; `set_content_zoom` reconciles them from then on.
             content_zoom: 1.0,
-            pending_content_zoom: None,
+            pending_geometry: None,
             bounds_observers: SubscriberSet::new(),
             appearance,
             appearance_observers: SubscriberSet::new(),
@@ -2501,7 +2526,7 @@ impl Window {
 
     /// Browser-style content zoom of this window, `1.0` by default.
     ///
-    /// See [`Self::set_content_zoom`]. While a zoom requested during a draw is still pending, this
+    /// See [`Self::set_content_zoom`]. While a requested zoom is still pending, this
     /// keeps reporting the applied value.
     pub fn content_zoom(&self) -> f32 {
         self.content_zoom
@@ -2514,24 +2539,78 @@ impl Window {
     /// shrinks or grows accordingly and pointer input arrives in that content space. Screen-space
     /// queries ([`Self::bounds`], [`Self::window_bounds`]) are unaffected.
     ///
-    /// Non-finite or non-positive values are ignored and an unchanged value is a no-op. Outside a
-    /// draw the change applies immediately: the geometry is recomputed, the window is refreshed
-    /// and bounds observers run, exactly as for a platform resize. During a draw — a root view's
-    /// `render` is the expected caller — the change is deferred to the top of the next frame so
-    /// the frame in progress stays consistent, and that frame is requested.
+    /// Non-finite or non-positive values and repeats of the latest request are ignored.
+    /// A different immediate zoom supersedes a pending one. It updates geometry, refreshes the
+    /// window and runs bounds observers in the window's context, as for a platform resize.
+    /// During a draw, such as a root view's `render`, the change requests a new frame and
+    /// takes effect at its start so the frame in progress stays consistent.
     pub fn set_content_zoom(&mut self, zoom: f32, cx: &mut App) {
-        if !(zoom.is_finite() && zoom > 0.0) {
+        if !self.content_zoom_changes(zoom) {
             return;
         }
-        if zoom == self.pending_content_zoom.unwrap_or(self.content_zoom) {
-            return;
-        }
-        if self.invalidator.not_drawing() {
-            self.apply_content_zoom(zoom, cx);
+        if cx.ambient_frames.drawing(self.handle.window_id()) {
+            self.set_content_zoom_next_frame(zoom);
         } else {
-            self.pending_content_zoom = Some(zoom);
-            // `draw` cleared the dirty flag before rendering, so this survives the frame and
-            // guarantees the one that applies the zoom.
+            if let Some(rem) = self.pending_geometry.take().and_then(|pending| pending.rem) {
+                self.rem_size = rem;
+            }
+            // The caller may be inside a subtree or a nested update of another window.
+            self.with_window_ambient(cx, |window, cx| window.apply_content_zoom(zoom, cx));
+        }
+    }
+
+    /// Request a valid, changed zoom for the next draw, even outside a draw.
+    /// Bounds observers run when the zoom is applied, after the caller has returned.
+    pub fn set_content_zoom_next_frame(&mut self, zoom: f32) {
+        if self.content_zoom_changes(zoom) {
+            self.pending_geometry = Some(PendingGeometry {
+                zoom,
+                rem: self.pending_geometry.and_then(|pending| pending.rem),
+            });
+            self.invalidator.set_dirty(true);
+        }
+    }
+
+    /// Repeating a pending zoom must not run a bounds callback under the caller's lease.
+    fn content_zoom_changes(&self, zoom: f32) -> bool {
+        Self::valid_content_zoom(zoom)
+            && zoom
+                != self
+                    .pending_geometry
+                    .map_or(self.content_zoom, |pending| pending.zoom)
+    }
+
+    /// Keep invalid scales out of both explicit and theme-driven requests.
+    fn valid_content_zoom(zoom: f32) -> bool {
+        zoom.is_finite() && zoom > 0.
+    }
+
+    /// Install or clear the theme layer's ambient value with its resolved rem size and zoom.
+    /// During a draw the entire change belongs to the next frame, even if only colours change.
+    /// Outside a draw the value and rem size change immediately and zoom waits for the draw.
+    pub fn set_ambient_with_geometry(
+        &mut self,
+        value: Option<Rc<dyn Any>>,
+        rem: Pixels,
+        zoom: f32,
+        cx: &mut App,
+    ) {
+        let current = self.set_ambient(value, cx);
+        if current {
+            self.pending_geometry = None;
+            self.set_rem_size(rem);
+            self.set_content_zoom_next_frame(zoom);
+            self.refresh();
+        } else {
+            let zoom = if Self::valid_content_zoom(zoom) {
+                zoom
+            } else {
+                self.content_zoom
+            };
+            self.pending_geometry = Some(PendingGeometry {
+                zoom,
+                rem: Some(rem),
+            });
             self.invalidator.set_dirty(true);
         }
     }
@@ -2539,9 +2618,6 @@ impl Window {
     /// Install a validated zoom: geometry, the tracked pointer, the platform's client inset, a
     /// refresh and the bounds observers, in that order.
     fn apply_content_zoom(&mut self, zoom: f32, cx: &mut App) {
-        // An immediate apply supersedes a zoom parked by an earlier render; otherwise the next
-        // `draw` would take the stale request and win over this one.
-        self.pending_content_zoom = None;
         let previous = self.content_zoom;
         self.content_zoom = zoom;
         self.sync_platform_geometry();
@@ -2789,13 +2865,44 @@ impl Window {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         if let Some(rem_size) = rem_size {
-            self.rem_size_override_stack.push(rem_size.into());
-            let result = f(self);
-            self.rem_size_override_stack.pop();
-            result
+            self.with_rem_override(rem_size.into(), f)
         } else {
             f(self)
         }
+    }
+
+    /// Input callbacks also need their registration rem size, outside drawing phases.
+    pub(crate) fn with_rem_override<R>(
+        &mut self,
+        rem: Pixels,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        /// Remove exactly this rem override even when the callback unwinds.
+        struct Pop<'a>(&'a mut Window);
+        impl Drop for Pop<'_> {
+            /// Restore the preceding rem size.
+            fn drop(&mut self) {
+                self.0.rem_size_override_stack.pop();
+            }
+        }
+        self.rem_size_override_stack.push(rem);
+        let guard = Pop(self);
+        f(&mut *guard.0)
+    }
+
+    /// Nested window input and drawing start outside the initiating subtree.
+    pub(crate) fn without_rem_overrides<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        /// Restore all enclosing units even if nested dispatch unwinds.
+        struct Restore<'a>(&'a mut Window, SmallVec<[Pixels; 8]>);
+        impl Drop for Restore<'_> {
+            /// Put back the caller's suspended stack.
+            fn drop(&mut self) {
+                self.0.rem_size_override_stack = mem::take(&mut self.1);
+            }
+        }
+        let stack = mem::take(&mut self.rem_size_override_stack);
+        let guard = Restore(self, stack);
+        f(&mut *guard.0)
     }
 
     /// The line height associated with the current text style.
@@ -3143,6 +3250,11 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.with_draw_ambient(cx, Self::draw_frame)
+    }
+
+    /// Build one frame under its own window snapshot and return the arena cleanup guard.
+    fn draw_frame(&mut self, cx: &mut App) -> ArenaClearNeeded {
         // Drain unconditionally so a stale first-invalidation timestamp can't
         // leak into a later frame across enable/disable of frame tracing.
         let frame_dirty = self.invalidator.take_frame_dirty();
@@ -3152,16 +3264,21 @@ impl Window {
         // This ensures that multiple test Apps have isolated arenas.
         let _arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
-        // A zoom requested from the previous frame's render lands here, before the entities it
-        // invalidates are collected, so the frame about to be drawn is the one that shows it.
-        if let Some(zoom) = self.pending_content_zoom.take() {
-            self.apply_content_zoom(zoom, cx);
+        // A bounds callback sees this draw's metrics and can queue the next complete pair.
+        if let Some(pending) = self.pending_geometry.take() {
+            if let Some(rem) = pending.rem {
+                self.rem_size = rem;
+            }
+            if pending.zoom != self.content_zoom {
+                self.apply_content_zoom(pending.zoom, cx);
+            }
         }
 
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
-        self.invalidator.set_dirty(false);
+        // Preserve a bounds observer's next frame even for a palette-only change.
+        self.invalidator.set_dirty(self.pending_geometry.is_some());
         self.requested_autoscroll = None;
 
         // Restore the previously-used input handler.
@@ -3317,6 +3434,7 @@ impl Window {
         self.input_latency_tracker.snapshot()
     }
 
+    /// Lay out and paint the root and overlays, including the selected tooltip's scope.
     fn draw_roots(&mut self, cx: &mut App) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
@@ -3396,8 +3514,10 @@ impl Window {
             prompt_element.paint(self, cx);
         } else if let Some(mut drag_element) = active_drag_element {
             drag_element.paint(self, cx);
-        } else if let Some(mut tooltip_element) = tooltip_element {
-            tooltip_element.paint(self, cx);
+        } else if let Some((mut tooltip_element, mut scope)) = tooltip_element {
+            self.with_tooltip_scope(&mut scope, cx, |window, cx| {
+                tooltip_element.paint(window, cx)
+            });
         }
 
         #[cfg(debug_assertions)]
@@ -3424,7 +3544,44 @@ impl Window {
         }
     }
 
-    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<AnyElement> {
+    /// Restore the trigger's inherited style for each tooltip draw phase, excluding visibility checks.
+    fn with_tooltip_scope<R>(
+        &mut self,
+        scope: &mut Option<TooltipScope>,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let Some(scope) = scope else {
+            return f(self, cx);
+        };
+        self.with_overlay_scope(
+            scope.value.clone(),
+            scope.rem_size,
+            &mut scope.text_style_stack,
+            cx,
+            f,
+        )
+    }
+
+    /// Restore the inherited drawing state of a scoped tooltip or deferred layer.
+    fn with_overlay_scope<R>(
+        &mut self,
+        value: AmbientValue,
+        rem_size: Pixels,
+        styles: &mut Vec<TextStyleRefinement>,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        mem::swap(&mut self.text_style_stack, styles);
+        let result = self.with_ambient(value, cx, |window, cx| {
+            window.with_rem_size(Some(rem_size), |window| f(window, cx))
+        });
+        mem::swap(&mut self.text_style_stack, styles);
+        result
+    }
+
+    /// Lay out the visible tooltip and keep its trigger scope for paint.
+    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<(AnyElement, Option<TooltipScope>)> {
         // Use indexing instead of iteration to avoid borrowing self for the duration of the loop.
         for tooltip_request_index in (0..self.next_frame.tooltip_requests.len()).rev() {
             let Some(Some(tooltip_request)) = self
@@ -3438,7 +3595,10 @@ impl Window {
             };
             let mut element = tooltip_request.tooltip.view.clone().into_any();
             let mouse_position = tooltip_request.tooltip.mouse_position;
-            let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
+            let mut scope = tooltip_request.scope;
+            let tooltip_size = self.with_tooltip_scope(&mut scope, cx, |window, cx| {
+                element.layout_as_root(AvailableSpace::min_size(), window, cx)
+            });
 
             let mut tooltip_bounds =
                 Bounds::new(mouse_position + point(px(1.), px(1.)), tooltip_size);
@@ -3480,19 +3640,22 @@ impl Window {
                 continue;
             }
 
-            self.with_absolute_element_offset(tooltip_bounds.origin, |window| {
-                element.prepaint(window, cx)
+            self.with_tooltip_scope(&mut scope, cx, |window, cx| {
+                window.with_absolute_element_offset(tooltip_bounds.origin, |window| {
+                    element.prepaint(window, cx)
+                })
             });
 
             self.tooltip_bounds = Some(TooltipBounds {
                 id: tooltip_request.id,
                 bounds: tooltip_bounds,
             });
-            return Some(element);
+            return Some((element, scope));
         }
         None
     }
 
+    /// Prepaint nested layers in rounds under the scope that deferred each element.
     fn prepaint_deferred_draws(&mut self, cx: &mut App) {
         assert_eq!(self.element_id_stack.len(), 0);
 
@@ -3522,7 +3685,15 @@ impl Window {
             traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
 
             for deferred_draw_ix in traversal_order {
-                let (element, parent_node, current_view, rem_size, absolute_offset, prepaint_range) = {
+                let (
+                    element,
+                    parent_node,
+                    current_view,
+                    rem_size,
+                    absolute_offset,
+                    prepaint_range,
+                    scope,
+                ) = {
                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                     self.element_id_stack
                         .clone_from(&deferred_draw.element_id_stack);
@@ -3535,16 +3706,19 @@ impl Window {
                         deferred_draw.rem_size,
                         deferred_draw.absolute_offset,
                         deferred_draw.prepaint_range.clone(),
+                        deferred_draw.ambient_scope.clone(),
                     )
                 };
                 self.next_frame.dispatch_tree.set_active_node(parent_node);
 
                 let prepaint_start = self.prepaint_index();
                 if let Some(mut element) = element {
-                    self.with_rendered_view(current_view, |window| {
-                        window.with_rem_size(Some(rem_size), |window| {
-                            window.with_absolute_element_offset(absolute_offset, |window| {
-                                element.prepaint(window, cx);
+                    self.with_ambient_scope(scope, cx, |window, cx| {
+                        window.with_rendered_view(current_view, |window| {
+                            window.with_rem_size(Some(rem_size), |window| {
+                                window.with_absolute_element_offset(absolute_offset, |window| {
+                                    element.prepaint(window, cx);
+                                });
                             });
                         });
                     });
@@ -3563,6 +3737,7 @@ impl Window {
         }
     }
 
+    /// Paint layers in priority order, restoring inherited text for scoped draws.
     fn paint_deferred_draws(&mut self, cx: &mut App) {
         assert_eq!(self.element_id_stack.len(), 0);
 
@@ -3585,13 +3760,25 @@ impl Window {
             let paint_start = self.paint_index();
             let content_mask = deferred_draw.content_mask;
             if let Some(element) = deferred_draw.element.as_mut() {
-                self.with_rendered_view(deferred_draw.current_view, |window| {
-                    window.with_content_mask(content_mask, |window| {
-                        window.with_rem_size(Some(deferred_draw.rem_size), |window| {
+                let current_view = deferred_draw.current_view;
+                let mut paint = |window: &mut Window, cx: &mut App| {
+                    window.with_rendered_view(current_view, |window| {
+                        window.with_content_mask(content_mask, |window| {
                             element.paint(window, cx);
-                        });
+                        })
                     })
-                })
+                };
+                if let Some(value) = &deferred_draw.ambient_scope {
+                    self.with_overlay_scope(
+                        value.clone(),
+                        deferred_draw.rem_size,
+                        &mut deferred_draw.text_style_stack,
+                        cx,
+                        paint,
+                    );
+                } else {
+                    self.with_rem_size(Some(deferred_draw.rem_size), |window| paint(window, cx));
+                }
             } else {
                 self.reuse_paint(deferred_draw.paint_range.clone());
             }
@@ -3620,6 +3807,7 @@ impl Window {
         }
     }
 
+    /// Replay cached prepaint state, preserving scope captures across frames.
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
@@ -3657,6 +3845,7 @@ impl Window {
                 .iter()
                 .map(|deferred_draw| DeferredDraw {
                     current_view: deferred_draw.current_view,
+                    ambient_scope: deferred_draw.ambient_scope.clone(),
                     parent_node: reused_subtree.refresh_node_id(deferred_draw.parent_node),
                     element_id_stack: deferred_draw.element_id_stack.clone(),
                     text_style_stack: deferred_draw.text_style_stack.clone(),
@@ -3761,14 +3950,18 @@ impl Window {
         })
     }
 
-    /// Sets a tooltip to be rendered for the upcoming frame. This method should only be called
-    /// during the paint phase of element drawing.
+    /// Register a tooltip during prepaint, retaining the trigger's scoped drawing state.
     pub fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId {
         self.invalidator.debug_assert_prepaint();
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
+        let scope = self.ambient_scope.as_ref().map(|value| TooltipScope {
+            value: value.clone(),
+            rem_size: self.rem_size(),
+            text_style_stack: self.text_style_stack.clone(),
+        });
         self.next_frame
             .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+            .push(Some(TooltipRequest { id, tooltip, scope }));
         id
     }
 
@@ -4156,6 +4349,7 @@ impl Window {
         let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
         self.next_frame.deferred_draws.push(DeferredDraw {
             current_view: self.current_view(),
+            ambient_scope: self.ambient_scope.clone(),
             parent_node,
             element_id_stack: self.element_id_stack.clone(),
             text_style_stack: self.text_style_stack.clone(),
@@ -4765,10 +4959,22 @@ impl Window {
 
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
-        self.layout_engine
-            .as_mut()
-            .unwrap()
-            .request_measured_layout(style, rem_size, scale_factor, measure)
+        let scope = self.capture_scope();
+        let engine = self.layout_engine.as_mut().unwrap();
+        if let Some(scope) = scope {
+            engine.request_measured_layout(
+                style,
+                rem_size,
+                scale_factor,
+                move |known, available, window, cx| {
+                    scope.run(window, cx, |window, cx| {
+                        measure(known, available, window, cx)
+                    })
+                },
+            )
+        } else {
+            engine.request_measured_layout(style, rem_size, scale_factor, measure)
+        }
     }
 
     /// Compute the layout for the given id within the given available space.
@@ -4919,9 +5125,9 @@ impl Window {
 
         if focus_handle.is_focused(self) {
             let cx = self.to_async(cx);
-            self.next_frame
-                .input_handlers
-                .push(Some(PlatformInputHandler::new(cx, Box::new(input_handler))));
+            let handler = PlatformInputHandler::new(cx, Box::new(input_handler))
+                .with_scope(self.capture_scope());
+            self.next_frame.input_handlers.push(Some(handler));
         }
     }
 
@@ -4936,13 +5142,19 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.mouse_listeners.push(Some(Box::new(
-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
-                if let Some(event) = event.downcast_ref() {
-                    listener(event, phase, window, cx)
-                }
-            },
-        )));
+        let mut dispatch = move |event: &dyn Any, phase, window: &mut Window, cx: &mut App| {
+            if let Some(event) = event.downcast_ref() {
+                listener(event, phase, window, cx)
+            }
+        };
+        let listener: AnyMouseListener = if let Some(scope) = self.capture_scope() {
+            Box::new(move |event, phase, window, cx| {
+                scope.run(window, cx, |window, cx| dispatch(event, phase, window, cx))
+            })
+        } else {
+            Box::new(dispatch)
+        };
+        self.next_frame.mouse_listeners.push(Some(listener));
     }
 
     /// Register a key event listener on this node for the next frame. The type of event
@@ -4959,13 +5171,14 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.dispatch_tree.on_key_event(Rc::new(
-            move |event: &dyn Any, phase, window: &mut Window, cx: &mut App| {
-                if let Some(event) = event.downcast_ref::<Event>() {
-                    listener(event, phase, window, cx)
-                }
-            },
-        ));
+        let dispatch = move |event: &dyn Any, phase, window: &mut Window, cx: &mut App| {
+            if let Some(event) = event.downcast_ref::<Event>() {
+                listener(event, phase, window, cx)
+            }
+        };
+        self.next_frame
+            .dispatch_tree
+            .on_key_event(self.scoped_listener(dispatch));
     }
 
     /// Register a modifiers changed event listener on the window for the next frame.
@@ -4980,11 +5193,15 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.dispatch_tree.on_modifiers_changed(Rc::new(
-            move |event: &ModifiersChangedEvent, window: &mut Window, cx: &mut App| {
-                listener(event, window, cx)
+        self.next_frame.dispatch_tree.on_modifiers_changed(
+            if let Some(scope) = self.capture_scope() {
+                Rc::new(move |event, window, cx| {
+                    scope.run(window, cx, |window, cx| listener(event, window, cx))
+                })
+            } else {
+                Rc::new(listener)
             },
-        ));
+        );
     }
 
     /// Register a listener to be called when the given focus handle or one of its descendants receives focus.
@@ -5047,9 +5264,14 @@ impl Window {
         }
     }
 
-    /// Dispatch a given keystroke as though the user had typed it.
+    /// Dispatch a given keystroke as though the user had typed it. Suspend the sender's
+    /// subtree for both key delivery and the focused handler's text fallback.
     /// You can create a keystroke with Keystroke::parse("").
     pub fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool {
+        if self.ambient_scope.is_some() {
+            return self
+                .with_window_ambient(cx, |window, cx| window.dispatch_keystroke(keystroke, cx));
+        }
         let keystroke = keystroke.with_simulated_ime();
         let result = self.dispatch_event(
             PlatformInput::KeyDown(KeyDownEvent {
@@ -5157,9 +5379,12 @@ impl Window {
         }
     }
 
-    /// Dispatch a mouse or keyboard event on the window.
+    /// Dispatch a mouse or keyboard event from the window's context, including nested input.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        if self.ambient_scope.is_some() {
+            return self.with_window_ambient(cx, |window, cx| window.dispatch_event(event, cx));
+        }
         #[cfg(feature = "input-latency-histogram")]
         let dispatch_time = Instant::now();
         let update_count_before = self.invalidator.update_count();
@@ -5653,13 +5878,16 @@ impl Window {
             .unwrap_or_else(|| self.rendered_frame.dispatch_tree.root_node_id())
     }
 
+    /// Start at the window even when a scoped handler dispatches an action synchronously.
     fn dispatch_action_on_node(
         &mut self,
         node_id: DispatchNodeId,
         action: &dyn Action,
         cx: &mut App,
     ) {
-        self.dispatch_action_on_node_inner(node_id, action, cx);
+        self.with_window_ambient(cx, |window, cx| {
+            window.dispatch_action_on_node_inner(node_id, action, cx);
+        });
 
         if !cx.propagate_event
             && cx.cursor_hide_mode == CursorHideMode::OnTypingAndAction
@@ -6050,7 +6278,21 @@ impl Window {
 
         self.next_frame
             .dispatch_tree
-            .on_action(action_type, Rc::new(listener));
+            .on_action(action_type, self.scoped_listener(listener));
+    }
+
+    /// Keep a key or action callback in its registration scope without wrapping ordinary listeners.
+    fn scoped_listener(
+        &self,
+        listener: impl Fn(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) -> Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App)> {
+        if let Some(scope) = self.capture_scope() {
+            Rc::new(move |event, phase, window, cx| {
+                scope.run(window, cx, |window, cx| listener(event, phase, window, cx))
+            })
+        } else {
+            Rc::new(listener)
+        }
     }
 
     /// Register a capturing action listener on this node for the next frame if the condition is true.
@@ -6070,9 +6312,7 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         if condition {
-            self.next_frame
-                .dispatch_tree
-                .on_action(action_type, Rc::new(listener));
+            self.on_action(action_type, listener);
         }
     }
 
@@ -6150,7 +6390,7 @@ impl Window {
 
     /// Register a listener for an accessibility action on a specific node.
     /// The listener will be called when a screen reader requests the given
-    /// action on the node identified by `node_id`.
+    /// action on the node identified by `node_id`, under the scope that registered it.
     ///
     /// See the [accessibility guide](crate::_accessibility) for an overview.
     pub fn on_a11y_action(
@@ -6159,11 +6399,19 @@ impl Window {
         action: accesskit::Action,
         listener: impl FnMut(Option<&accesskit::ActionData>, &mut Window, &mut App) + 'static,
     ) {
+        let listener: a11y::A11yActionListener = if let Some(scope) = self.capture_scope() {
+            let mut listener = listener;
+            Box::new(move |data, window, cx| {
+                scope.run(window, cx, |window, cx| listener(data, window, cx))
+            })
+        } else {
+            Box::new(listener)
+        };
         self.a11y
             .action_listeners
             .entry(node_id)
             .or_default()
-            .push((action, Box::new(listener)));
+            .push((action, listener));
     }
 
     #[cfg(not(target_family = "wasm"))]

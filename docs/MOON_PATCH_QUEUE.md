@@ -32,6 +32,29 @@ switches them to version dependencies for publish-style output.
      no symlink-only licenses, no BOM-only Windows artifacts.
 
 1. Moon GPUI runtime patches:
+   - Window and subtree themes: restore the `ambient` module in `gpui.rs` with
+     `App::ambient`, `Window::{ambient, set_ambient, with_ambient}`, `with_ambient_frame`,
+     `with_window_ambient`, `with_draw_ambient`, `with_ambient_scope`, `AmbientFrames::set_window`, the
+     `AppGuard` and `WindowGuard` drop implementations and `same_ambient`. Keep the
+     `App::new_app` frame stack, `open_window` builder frame and first-draw window
+     attribution, closed-window handling in `apply_entity_created_effect`,
+     `update_window_id` frame and `trail` close-observer isolation.
+     Keep `Window::new`'s `ambient` and `ambient_scope`, the `draw` snapshot around
+     `draw_frame`, and `Window::set_ambient_with_geometry` with `PendingGeometry`,
+     `set_content_zoom_next_frame`, `set_content_zoom` and `content_zoom_changes`.
+     Keep rem and zoom together across bounds observers and repeated requests.
+     Retain `CapturedScope` and the rem guards for registered listeners, including
+     `PlatformInputHandler` and `RegisteredInput` in `platform.rs`. Suspend the
+     caller's scope in `dispatch_event` and `dispatch_keystroke`.
+     Preserve scope capture in `defer_draw`, `set_tooltip`
+     and `reuse_prepaint`, including rem and inherited text in
+     `prepaint_deferred_draws`, `paint_deferred_draws`, `prepaint_tooltip` and
+     `draw_roots` via `with_tooltip_scope` and `with_overlay_scope`. Restore
+     `request_measured_layout`, `on_a11y_action`, `dispatch_action_on_node`,
+     `on_mouse_event`, `on_key_event`, `on_modifiers_changed`, `on_action`,
+     `on_action_when` and `scoped_listener` together with the `ViewCacheKey`
+     identity check in `AnyView::prepaint` on every re-sync. Preserve the test-only
+     `TestAppContext::frame_request_count` accessor for idle-window checks.
    - `gpu_canvas`
    - `GpuCanvasDriver::frame() -> Skip | RequestPresent`
    - raw GPU hooks for DirectX, Metal, and wgpu
@@ -102,9 +125,10 @@ switches them to version dependencies for publish-style output.
      `character_index_for_point` divides, so every platform's IME geometry
      converts in one place. `resize`, like `bounds()`, stays in the platform's
      pixels so a saved size restores unchanged. A zoom requested while drawing
-     is parked in `pending_content_zoom` and applied at the top of the next
-     `draw`; an immediate apply cancels a parked one and rescales the tracked
-     pointer. `GpuFrameInfo` and `GpuCanvasTextContext` carry `content_zoom`
+     is parked in `pending_geometry` (a `PendingGeometry`: the zoom plus, for a
+     theme change, the rem size) and applied at the top of the next `draw`; a
+     repeat of the parked zoom does nothing. A different immediate zoom replaces
+     the parked one, keeps its rem size and rescales the tracked pointer. `GpuFrameInfo` and `GpuCanvasTextContext` carry `content_zoom`
      beside the combined `scale_factor` for a canvas that keeps device density,
      and the retained text cache key includes it. A re-sync drops the two
      fields and their init in `Window::new`, `sync_platform_geometry`,

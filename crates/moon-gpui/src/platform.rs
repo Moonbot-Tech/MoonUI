@@ -1246,7 +1246,31 @@ impl From<TileId> for etagere::AllocId {
 #[expect(missing_docs)]
 pub struct PlatformInputHandler {
     cx: AsyncWindowContext,
+    target: RegisteredInput,
+}
+
+/// The focused handler carries the drawing context of its element across platform calls.
+struct RegisteredInput {
     handler: Box<dyn InputHandler>,
+    scope: Option<crate::ambient::CapturedScope>,
+}
+
+impl RegisteredInput {
+    /// Use the same registration scope for direct dispatch, IME queries and composition.
+    fn run<R>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut dyn InputHandler, &mut Window, &mut App) -> R,
+    ) -> R {
+        if let Some(scope) = &self.scope {
+            scope.run(window, cx, |window, cx| {
+                f(self.handler.as_mut(), window, cx)
+            })
+        } else {
+            f(self.handler.as_mut(), window, cx)
+        }
+    }
 }
 
 #[expect(missing_docs)]
@@ -1258,25 +1282,45 @@ pub struct PlatformInputHandler {
     allow(dead_code)
 )]
 impl PlatformInputHandler {
+    /// Create an input handler without a subtree override.
     pub fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>) -> Self {
-        Self { cx, handler }
+        Self {
+            cx,
+            target: RegisteredInput {
+                handler,
+                scope: None,
+            },
+        }
     }
 
-    pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
+    /// Attach the focused element's registration scope, when present.
+    pub(crate) fn with_scope(mut self, scope: Option<crate::ambient::CapturedScope>) -> Self {
+        self.target.scope = scope;
+        self
+    }
+
+    /// Enter the handler's window and subtree, returning no result if the window closed.
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut dyn InputHandler, &mut Window, &mut App) -> R,
+    ) -> Option<R> {
         self.cx
-            .update(|window, cx| {
-                self.handler
-                    .selected_text_range(ignore_disabled_input, window, cx)
-            })
+            .update(|window, cx| self.target.run(window, cx, f))
             .ok()
-            .flatten()
     }
 
+    /// Read the focused element's selection in UTF-16 units.
+    pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
+        self.update(|handler, window, cx| {
+            handler.selected_text_range(ignore_disabled_input, window, cx)
+        })
+        .flatten()
+    }
+
+    /// Read the range currently being composed.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn marked_text_range(&mut self) -> Option<Range<usize>> {
-        self.cx
-            .update(|window, cx| self.handler.marked_text_range(window, cx))
-            .ok()
+        self.update(|handler, window, cx| handler.marked_text_range(window, cx))
             .flatten()
     }
 
@@ -1284,53 +1328,45 @@ impl PlatformInputHandler {
         any(target_os = "linux", target_os = "freebsd", target_os = "windows"),
         allow(dead_code)
     )]
+    /// Return the text and any adjustment made to the requested UTF-16 range.
     pub fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
         adjusted: &mut Option<Range<usize>>,
     ) -> Option<String> {
-        self.cx
-            .update(|window, cx| {
-                self.handler
-                    .text_for_range(range_utf16, adjusted, window, cx)
-            })
-            .ok()
+        self.update(|handler, window, cx| handler.text_for_range(range_utf16, adjusted, window, cx))
             .flatten()
     }
 
+    /// Commit text to a range or to the current selection.
     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
-        self.cx
-            .update(|window, cx| {
-                self.handler
-                    .replace_text_in_range(replacement_range, text, window, cx);
-            })
-            .ok();
+        self.update(|handler, window, cx| {
+            handler.replace_text_in_range(replacement_range, text, window, cx)
+        });
     }
 
+    /// Replace the range and mark the new composition and selection.
     pub fn replace_and_mark_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
     ) {
-        self.cx
-            .update(|window, cx| {
-                self.handler.replace_and_mark_text_in_range(
-                    range_utf16,
-                    new_text,
-                    new_selected_range,
-                    window,
-                    cx,
-                )
-            })
-            .ok();
+        self.update(|handler, window, cx| {
+            handler.replace_and_mark_text_in_range(
+                range_utf16,
+                new_text,
+                new_selected_range,
+                window,
+                cx,
+            )
+        });
     }
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]
+    /// End text composition in the registered element.
     pub fn unmark_text(&mut self) {
-        self.cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
-            .ok();
+        self.update(|handler, window, cx| handler.unmark_text(window, cx));
     }
 
     /// The platform-space bounds of a UTF-16 range, or `None` when the handler has none.
@@ -1339,24 +1375,26 @@ impl PlatformInputHandler {
     /// [`Self::selected_bounds`]), so the content-space bounds the handler reports are multiplied
     /// by the window's content zoom here, once, rather than in each platform.
     pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
-        self.cx
-            .update(|window, cx| {
-                let zoom = window.content_zoom();
-                self.handler
-                    .bounds_for_range(range_utf16, window, cx)
-                    .map(|bounds| bounds.map(|c| c * zoom))
-            })
-            .ok()
-            .flatten()
+        self.update(|handler, window, cx| {
+            let zoom = window.content_zoom();
+            handler
+                .bounds_for_range(range_utf16, window, cx)
+                .map(|bounds| bounds.map(|c| c * zoom))
+        })
+        .flatten()
     }
 
     #[allow(dead_code)]
+    /// Read the platform preference that does not take a window or app context.
     pub fn apple_press_and_hold_enabled(&mut self) -> bool {
-        self.handler.apple_press_and_hold_enabled()
+        self.target.handler.apple_press_and_hold_enabled()
     }
 
+    /// Route keystroke text through the focused registration in an existing window update.
     pub fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
-        self.handler.replace_text_in_range(None, input, window, cx);
+        self.target.run(window, cx, |handler, window, cx| {
+            handler.replace_text_in_range(None, input, window, cx)
+        });
     }
 
     pub fn compute_ime_candidate_bounds(
@@ -1399,13 +1437,15 @@ impl PlatformInputHandler {
     /// Content-space bounds from the handler, multiplied by the window's content zoom like
     /// [`Self::bounds_for_range`].
     pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
-        let zoom = window.content_zoom();
-        let marked_range = self.handler.marked_text_range(window, cx);
-        let selection = self.handler.selected_text_range(true, window, cx)?;
-        Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
-            self.handler.bounds_for_range(range, window, cx)
+        self.target.run(window, cx, |handler, window, cx| {
+            let zoom = window.content_zoom();
+            let marked_range = handler.marked_text_range(window, cx);
+            let selection = handler.selected_text_range(true, window, cx)?;
+            Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
+                handler.bounds_for_range(range, window, cx)
+            })
+            .map(|bounds| bounds.map(|c| c * zoom))
         })
-        .map(|bounds| bounds.map(|c| c * zoom))
     }
 
     /// [`Self::selected_bounds`] for a caller without the window in hand.
@@ -1426,32 +1466,32 @@ impl PlatformInputHandler {
     /// The point arrives in the platform's logical pixels and is divided by the content zoom
     /// before the handler, which lays text out in content space, sees it.
     pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
-        self.cx
-            .update(|window, cx| {
-                let zoom = window.content_zoom();
-                self.handler
-                    .character_index_for_point(point.map(|c| c / zoom), window, cx)
-            })
-            .ok()
-            .flatten()
+        self.update(|handler, window, cx| {
+            let zoom = window.content_zoom();
+            handler.character_index_for_point(point.map(|c| c / zoom), window, cx)
+        })
+        .flatten()
     }
 
     #[allow(dead_code)]
+    /// Ask the focused handler whether text input is enabled in the current update.
     pub fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
-        self.handler.accepts_text_input(window, cx)
+        self.target.run(window, cx, |handler, window, cx| {
+            handler.accepts_text_input(window, cx)
+        })
     }
 
     #[allow(dead_code)]
+    /// Query text input support through the registered window, defaulting to enabled.
     pub fn query_accepts_text_input(&mut self) -> bool {
-        self.cx
-            .update(|window, cx| self.handler.accepts_text_input(window, cx))
+        self.update(|handler, window, cx| handler.accepts_text_input(window, cx))
             .unwrap_or(true)
     }
 
     #[allow(dead_code)]
+    /// Query printable key handling, defaulting to ordinary key dispatch.
     pub fn query_prefers_ime_for_printable_keys(&mut self) -> bool {
-        self.cx
-            .update(|window, cx| self.handler.prefers_ime_for_printable_keys(window, cx))
+        self.update(|handler, window, cx| handler.prefers_ime_for_printable_keys(window, cx))
             .unwrap_or(false)
     }
 }
