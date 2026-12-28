@@ -44,6 +44,8 @@ const SETTLE_FRAMES: usize = 3;
 pub(in crate::moon) enum Pointer {
     /// Outside the control: its resting look.
     Away,
+    /// Outside the control after keyboard navigation to its first tab stop.
+    AwayWithKeyboardFocus,
     /// Over the middle of the control, with no button held.
     Over,
     /// Over the middle of the control, with the left button held down.
@@ -136,7 +138,15 @@ pub(in crate::moon) fn painted<E: IntoElement>(
         "the probed control was never laid out: {control:?}"
     );
     let middle = control.center();
-    if pointer != Pointer::Away {
+    if pointer == Pointer::AwayWithKeyboardFocus {
+        cx.update_window(window, |_, window, cx| {
+            // The probe has no Root to handle Tab, so advance focus explicitly.
+            window.dispatch_keystroke(gpui::Keystroke::parse("tab").unwrap(), cx);
+            window.focus_next(cx);
+        })
+        .expect("headless window must accept keyboard focus");
+        settle(&mut cx, window);
+    } else if pointer != Pointer::Away {
         send(
             &mut cx,
             window,

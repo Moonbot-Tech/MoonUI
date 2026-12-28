@@ -1232,12 +1232,12 @@
       "local_paths": [
         "select.rs"
       ],
-      "local_hash": "d299e90ae40a663a",
+      "local_hash": "0cce6252aed054f3",
       "local_files": [
         {
           "path": "select.rs",
-          "hash": "85f756d8ea8aa77c",
-          "bytes": 32853
+          "hash": "8a0429cbf11afbe6",
+          "bytes": 33212
         }
       ],
       "donor_hash": "245acdb36368c661",

@@ -35,10 +35,10 @@ fn only_the_selected_card_takes_the_accent_border() {
     }
 }
 
-/// Feeding raw focus to either skin would paint an extra shadow when the pointer
-/// presses an unselected card, even though its selected state has not changed.
+/// Feeding raw focus to either skin adds an extra shadow on mouse press. Suppressing
+/// focus altogether would also remove the two-pixel keyboard ring.
 #[test]
-fn pressing_a_card_keeps_its_resting_shadows() {
+fn only_keyboard_focus_adds_a_ring_to_an_unselected_card() {
     use crate::moon::MoonThemeConfig;
     use crate::moon::button::scene_probe::{Pointer, painted};
 
@@ -49,8 +49,13 @@ fn pressing_a_card_keeps_its_resting_shadows() {
     ] {
         let card = || MoonSelectableCard::new("card").on_click(|_, _, _| {});
         let idle = painted(config.clone(), Pointer::Away, card);
-        let pressed = painted(config, Pointer::Pressed, card);
+        let pressed = painted(config.clone(), Pointer::Pressed, card);
         assert_eq!(pressed.shadows, idle.shadows);
+        let focused = painted(config, Pointer::AwayWithKeyboardFocus, card);
+        assert_eq!(focused.shadows.len(), idle.shadows.len() + 1);
+        let ring = focused.shadows.last().unwrap();
+        assert_eq!(ring.spread_radius, px(2.));
+        assert_eq!(ring.blur_radius, px(0.));
     }
 }
 
