@@ -7,6 +7,8 @@ use super::*;
 pub(super) struct Gallery {
     active_page: usize,
     style: GalleryStyle,
+    /// Local selection for the Overlays comparison, independent of the gallery style.
+    scope_style: GalleryStyle,
     snapshot: Option<SnapshotRun>,
     button_clicks: usize,
     /// Opt-in for the indeterminate progress demo; see the comment at its render site.
@@ -352,6 +354,7 @@ impl Gallery {
         Self {
             active_page: active_page.min(GALLERY_PAGES.len().saturating_sub(1)),
             style: GalleryStyle::for_theme(theme),
+            scope_style: theming::contrasting_style(cx),
             snapshot: snapshot_dir.map(|dir| SnapshotRun {
                 dir,
                 page_ix: active_page.min(GALLERY_PAGES.len().saturating_sub(1)),
@@ -1310,6 +1313,7 @@ impl Gallery {
             )
     }
 
+    /// Show menus and overlays alongside the themes their triggers inherit.
     fn render_menus(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = MoonPalette::active(cx);
         let view = cx.entity();
@@ -1611,6 +1615,7 @@ impl Gallery {
                         )),
                 ),
             )
+            .child(self.render_theming(cx))
     }
 
     fn render_tables(&self, cx: &App) -> impl IntoElement {
@@ -3802,4 +3807,5 @@ mod checkboxes;
 mod choice;
 #[cfg(test)]
 mod tests;
+mod theming;
 mod toggles;

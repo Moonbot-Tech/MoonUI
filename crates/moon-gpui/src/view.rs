@@ -1,3 +1,4 @@
+use crate::ambient::{AmbientValue, same_ambient};
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
     Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, PaintIndex,
@@ -47,6 +48,8 @@ struct ViewCacheKey {
     bounds: Bounds<Pixels>,
     content_mask: ContentMask<Pixels>,
     text_style: TextStyle,
+    /// Retain the snapshot so its address cannot be recycled while the scene is cached.
+    ambient: Option<AmbientValue>,
 }
 
 /// A dynamically-typed handle to a view, which can be downcast to a [Entity] for a specific type.
@@ -154,6 +157,7 @@ impl Element for AnyView {
         })
     }
 
+    /// Reuse a cached scene only when geometry, inherited style and ambient identity still match.
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -175,11 +179,13 @@ impl Element for AnyView {
                 |element_state, window| {
                     let content_mask = window.content_mask();
                     let text_style = window.text_style();
+                    let ambient = cx.ambient().cloned();
 
                     if let Some(mut element_state) = element_state
                         && element_state.cache_key.bounds == bounds
                         && element_state.cache_key.content_mask == content_mask
                         && element_state.cache_key.text_style == text_style
+                        && same_ambient(&element_state.cache_key.ambient, &ambient)
                         && !window.dirty_views.contains(&self.entity_id())
                         && !window.refreshing
                     {
@@ -215,6 +221,7 @@ impl Element for AnyView {
                                 bounds,
                                 content_mask,
                                 text_style,
+                                ambient,
                             },
                         },
                     )

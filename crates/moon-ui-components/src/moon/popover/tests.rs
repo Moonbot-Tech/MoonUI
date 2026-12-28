@@ -249,6 +249,7 @@ fn popover_hosted_tooltip_paints_above_its_popover() {
                 let content = TooltipContent {
                     build: Rc::new(|_, cx| cx.new(|_| HostedTooltipProbeBody).into()),
                     trigger_bounds,
+                    theme_scope: Default::default(),
                 };
                 overlay.request_show(content, window, cx);
             });

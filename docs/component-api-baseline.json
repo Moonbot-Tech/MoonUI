@@ -2867,6 +2867,10 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/mod.rs",
+      "signature": "pub use theme::MoonThemeScope;"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/mod.rs",
       "signature": "pub use theme::{ MoonScale, MoonTextMetrics, MoonTheme, MoonThemeConfig, MoonThemeConfigError, MoonThemeTokens, MoonTypography, };"
     },
     {
@@ -4943,6 +4947,10 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",
+      "signature": "pub fn id(mut self, id: impl Into<ElementId>) -> Self"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/theme.rs",
       "signature": "pub fn install(cx: &mut App)"
     },
     {
@@ -4983,6 +4991,10 @@
     },
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",
+      "signature": "pub fn new(config: MoonThemeConfig) -> Self"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/theme.rs",
       "signature": "pub fn set_font_delta(&mut self, font_delta: f32)"
     },
     {
@@ -4996,6 +5008,10 @@
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",
       "signature": "pub fn set_ui_scale(&mut self, ui_scale: f32)"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/theme.rs",
+      "signature": "pub fn set_window_config(window: &mut Window, config: Option<MoonThemeConfig>, cx: &mut App)"
     },
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",
@@ -5068,6 +5084,10 @@
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",
       "signature": "pub struct MoonThemeConfig"
+    },
+    {
+      "file": "crates/moon-ui-components/src/moon/theme.rs",
+      "signature": "pub struct MoonThemeScope"
     },
     {
       "file": "crates/moon-ui-components/src/moon/theme.rs",

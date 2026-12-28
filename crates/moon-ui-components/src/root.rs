@@ -3,7 +3,7 @@ use crate::{
     dialog::{ANIMATION_DURATION, Dialog},
     focus_trap::FocusTrapManager,
     input::{Copy, InputState},
-    moon::{MoonDialog, MoonSkin, MoonTheme, moon_backdrop},
+    moon::{MoonDialog, MoonSkin, MoonTheme, MoonThemeScope, ThemeOverride, moon_backdrop},
     native_menu::FallbackMenuOverlay,
     notification::{Notification, NotificationList},
     sheet::Sheet,
@@ -122,15 +122,21 @@ pub(crate) struct ActiveDialog {
     builder: Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>,
 }
 
-#[derive(Clone)]
+/// The menu builder and the opening subtree with its current window metrics.
 pub(crate) struct ActiveContextMenu {
     builder: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>,
+    theme_scope: Option<Rc<ThemeOverride>>,
 }
 
 impl ActiveContextMenu {
-    pub(crate) fn new(builder: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+    /// Retain the opening subtree's style for the lifetime of this menu.
+    pub(crate) fn new(
+        builder: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+        cx: &App,
+    ) -> Self {
         Self {
             builder: Rc::new(builder),
+            theme_scope: ThemeOverride::current_scope(cx),
         }
     }
 }
@@ -365,13 +371,23 @@ impl MoonRoot {
         Some(div().children(dialogs).into_any_element())
     }
 
+    /// Refresh the opening scope before the builder and children read the current geometry.
     fn render_context_menu_layer_inline(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let active_context_menu = self.active_context_menu.clone()?;
-        Some((active_context_menu.builder)(window, cx))
+        let active_context_menu = self.active_context_menu.as_mut()?;
+        let build = &active_context_menu.builder;
+        Some(if let Some(scope) = &mut active_context_menu.theme_scope {
+            scope.refresh_menu(cx);
+            MoonThemeScope::build_overlay(scope.clone(), window, cx, |window, cx| build(window, cx))
+                .absolute()
+                .inset_0()
+                .into_any_element()
+        } else {
+            build(window, cx)
+        })
     }
 
     pub fn open_moon_dialog<F>(&mut self, build: F, window: &mut Window, cx: &mut Context<'_, Root>)
@@ -469,6 +485,7 @@ impl MoonRoot {
         cx.notify();
     }
 
+    /// Open a context menu in the current subtree or the window's own theme.
     pub fn open_context_menu<F>(
         &mut self,
         build: F,
@@ -477,7 +494,7 @@ impl MoonRoot {
     ) where
         F: Fn(&mut Window, &mut App) -> AnyElement + 'static,
     {
-        self.active_context_menu = Some(ActiveContextMenu::new(build));
+        self.active_context_menu = Some(ActiveContextMenu::new(build, cx));
         cx.notify();
     }
 

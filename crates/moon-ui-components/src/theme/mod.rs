@@ -109,13 +109,16 @@ impl DerefMut for Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// Returns the global theme reference
+    /// Read the current subtree or window theme, falling back to the app theme.
     #[inline(always)]
     pub fn global(cx: &App) -> &Theme {
-        cx.global::<Theme>()
+        match crate::moon::ThemeOverride::current(cx) {
+            Some(theme) => &theme.base,
+            None => cx.global::<Theme>(),
+        }
     }
 
-    /// Returns the global theme mutable reference
+    /// Return the mutable app theme, including inside window and subtree overrides.
     #[inline(always)]
     pub fn global_mut(cx: &mut App) -> &mut Theme {
         cx.global_mut::<Theme>()

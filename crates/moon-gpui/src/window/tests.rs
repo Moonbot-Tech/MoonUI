@@ -425,6 +425,74 @@ fn zoom(app: &mut TestAppContext, any: AnyWindowHandle, zoom: f32) {
         .unwrap();
 }
 
+/// Applying immediately would run bounds observers under the caller's entity lease.
+#[test]
+fn next_frame_zoom_waits_for_draw_even_outside_render() {
+    let (mut app, handle) = open_window(|_, _| EmptyView);
+    app.update_window(handle, |_, window, cx| {
+        window.set_content_zoom_next_frame(1.5);
+        assert!(
+            window.invalidator.is_dirty(),
+            "queued zoom must request a draw"
+        );
+        assert_eq!(window.content_zoom(), 1.);
+        window.set_content_zoom_next_frame(f32::NAN);
+        window.draw(cx).clear();
+        assert_eq!(window.content_zoom(), 1.5, "draw missed the pending zoom");
+        window.set_content_zoom_next_frame(1.5);
+        assert!(!window.invalidator.is_dirty());
+    })
+    .unwrap();
+}
+
+/// Clearing all dirty work after applying a queued zoom would lose the observer's next zoom.
+#[test]
+fn a_zoom_queued_by_a_bounds_observer_keeps_the_next_draw_due() {
+    let (mut app, any) = open_window(|_, _| EmptyView);
+    app.update_window(any, |_, window, cx| {
+        let (subscription, activate) = window.bounds_observers.insert(
+            (),
+            Box::new(|window, _| {
+                if window.content_zoom() == 1.5 {
+                    window.set_content_zoom_next_frame(2.);
+                }
+                true
+            }),
+        );
+        activate();
+        window.set_content_zoom_next_frame(1.5);
+        window.draw(cx).clear();
+        assert_eq!(window.content_zoom(), 1.5);
+        assert!(window.invalidator.is_dirty(), "observer zoom lost its draw");
+        window.draw(cx).clear();
+        assert_eq!(window.content_zoom(), 2.);
+        drop(subscription);
+    })
+    .unwrap();
+}
+
+/// Repeating a pending zoom must not lease the observing view again inside its own update.
+#[test]
+fn repeating_a_pending_zoom_keeps_bounds_delivery_outside_the_view_lease() {
+    let mut app = TestAppContext::single();
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let handle = app.add_window(|window, cx| {
+        cx.observe_window_bounds(window, move |_, _, _| count.set(count.get() + 1))
+            .detach();
+        BoundsCounter
+    });
+    handle
+        .update(&mut app, |_, window, cx| {
+            window.set_content_zoom_next_frame(1.5);
+            window.set_content_zoom(1.5, cx);
+            assert_eq!(window.content_zoom(), 1.);
+            assert_eq!(calls.get(), 0);
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+}
+
 /// The platform factor of `any`, read before any zoom is set.
 fn platform_factor(app: &mut TestAppContext, any: AnyWindowHandle) -> f32 {
     app.update_window(any, |_, window, _| window.scale_factor())
@@ -847,7 +915,7 @@ fn ime_geometry_crosses_to_platform_space_and_back() {
     assert_eq!(seen_point.get(), Some(point(px(20.), px(20.))));
 }
 
-/// Catches `window.rs:apply_content_zoom` leaving a parked request behind: the next `draw` would
+/// Catches `window.rs:set_content_zoom` leaving a parked request behind: the next `draw` would
 /// take the stale zoom and override the one applied since.
 #[test]
 fn an_immediate_zoom_supersedes_a_parked_one() {

@@ -216,10 +216,12 @@ pub use tag::MoonTag;
 pub use tag::{MoonTagRadius, MoonTagVariant};
 pub use text::MoonText;
 pub use text_area::{MoonTextArea, MoonTextAreaEvent, MoonTextAreaSize, MoonTextAreaState};
+pub use theme::MoonThemeScope;
 pub use theme::{
     MoonScale, MoonTextMetrics, MoonTheme, MoonThemeConfig, MoonThemeConfigError, MoonThemeTokens,
     MoonTypography,
 };
+pub(crate) use theme::{ThemeOverride, init_theme_overrides};
 pub use time_picker::{MoonTimePicker, MoonTimePickerEvent, MoonTimePickerState};
 pub use toggle::{
     MoonToggle, MoonToggleLabelSide, MoonToggleMetrics, MoonToggleSize, MoonToggleVariant,

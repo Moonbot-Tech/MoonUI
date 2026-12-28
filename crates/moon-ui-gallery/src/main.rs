@@ -136,6 +136,7 @@ const COMPONENT_COVERAGE: &[&str] = &[
     "MoonTableRow",
     "MoonText",
     "MoonTextArea",
+    "MoonThemeScope",
     "MoonTooltip",
     "MoonTooltipView",
     "MoonToggle",

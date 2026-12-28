@@ -505,6 +505,17 @@ impl TestAppContext {
         .unwrap();
     }
 
+    /// Count platform frame requests for an open test window between updates.
+    /// Panics if the window is closed or currently borrowed by an update.
+    pub fn frame_request_count(&self, window: AnyWindowHandle) -> usize {
+        self.test_window(window)
+            .0
+            .lock()
+            .frame_requests
+            .0
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Returns the `TestWindow` backing the given handle.
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         self.app

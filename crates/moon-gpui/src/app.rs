@@ -1,3 +1,4 @@
+use crate::ambient::AmbientFrames;
 use scheduler::Instant;
 use std::{
     any::{TypeId, type_name},
@@ -690,6 +691,8 @@ pub struct App {
     pub(crate) view_render_counts: Option<FxHashMap<&'static str, u64>>,
 
     pub(crate) window_update_stack: Vec<WindowId>,
+    /// Active window and subtree snapshots, independent of entity creation tracking.
+    pub(crate) ambient_frames: AmbientFrames,
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     /// Whether the app was created by [`Application::new_inaccessible`]. No
@@ -707,6 +710,7 @@ pub struct App {
 }
 
 impl App {
+    /// Create an app with no current window or ambient scope.
     #[allow(clippy::new_ret_no_self)]
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
@@ -751,6 +755,7 @@ impl App {
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
                 window_update_stack: Vec::new(),
+                ambient_frames: AmbientFrames::default(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(SlotMap::with_key())),
                 keymap: Rc::new(RefCell::new(Keymap::default())),
@@ -1176,8 +1181,8 @@ impl App {
             match Window::new(handle.into(), options, cx) {
                 Ok(mut window) => {
                     cx.window_update_stack.push(id);
-                    let root_view = build_root_view(&mut window, cx);
-                    cx.window_update_stack.pop();
+                    let root_view = cx
+                        .with_ambient_frame(Some(id), None, |cx| build_root_view(&mut window, cx));
                     window.root.replace(root_view.into());
                     window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
 
@@ -1187,6 +1192,8 @@ impl App {
                     // where DispatchTree::root_node_id asserts on empty nodes
                     let clear = window.draw(cx);
                     clear.clear();
+                    // Entities created in the first draw belong to the new window too.
+                    cx.window_update_stack.pop();
 
                     cx.window_handles.insert(id, window.handle);
                     cx.windows.get_mut(id).unwrap().replace(Box::new(window));
@@ -1628,6 +1635,7 @@ impl App {
         callback(self);
     }
 
+    /// Deliver creation even if the opening window closed before the effect was flushed.
     fn apply_entity_created_effect(
         &mut self,
         entity: AnyEntity,
@@ -1637,20 +1645,28 @@ impl App {
         // Seed the entity's current window from its creation context so
         // `with_window` resolves correctly before the entity has ever been
         // rendered.
+        let window = window.filter(|id| self.windows.contains_key(*id));
         if let Some(id) = window {
             self.current_window_by_entity.insert(entity.entity_id(), id);
         }
 
         self.new_entity_observers.clone().retain(&tid, |observer| {
             if let Some(id) = window {
-                self.update_window_id(id, {
-                    let entity = entity.clone();
-                    |_, window, cx| (observer)(entity, &mut Some(window), cx)
-                })
-                .expect("All windows should be off the stack when flushing effects");
-            } else {
-                (observer)(entity.clone(), &mut None, self)
+                if self
+                    .update_window_id(id, {
+                        let entity = entity.clone();
+                        |_, window, cx| (observer)(entity, &mut Some(window), cx)
+                    })
+                    .is_ok()
+                {
+                    return true;
+                }
+                // An earlier observer may have closed the window during this delivery.
+                if self.current_window_by_entity.get(&entity.entity_id()) == Some(&id) {
+                    self.current_window_by_entity.remove(&entity.entity_id());
+                }
             }
+            (observer)(entity.clone(), &mut None, self);
             true
         });
     }
@@ -1676,6 +1692,7 @@ impl App {
             .or_insert(window);
     }
 
+    /// Run an update with the target window's value, restoring the caller before cleanup.
     pub(crate) fn update_window_id<T, F>(&mut self, id: WindowId, update: F) -> Result<T>
     where
         F: FnOnce(AnyView, &mut Window, &mut App) -> T,
@@ -1686,7 +1703,10 @@ impl App {
             let root_view = window.root.clone().unwrap();
 
             cx.window_update_stack.push(window.handle.id);
-            let result = update(root_view, &mut window, cx);
+            let result = cx.with_ambient_frame(Some(id), window.ambient.clone(), |cx| {
+                update(root_view, &mut window, cx)
+            });
+            /// Return the window to the app or notify app-level observers of its removal.
             fn trail(id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 cx.window_update_stack.pop();
 
@@ -1706,9 +1726,11 @@ impl App {
                         }
                     }
 
-                    cx.window_closed_observers.clone().retain(&(), |callback| {
-                        callback(cx, id);
-                        true
+                    cx.with_ambient_frame(None, None, |cx| {
+                        cx.window_closed_observers.clone().retain(&(), |callback| {
+                            callback(cx, id);
+                            true
+                        });
                     });
 
                     let quit_on_empty = match cx.quit_mode {
