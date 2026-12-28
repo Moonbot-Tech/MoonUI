@@ -88,8 +88,9 @@ impl GalleryStyle {
         Self::LightNew,
     ];
 
-    /// Returns the style a launch theme opens in: `Obsidian` for that theme, otherwise `Light`
-    /// for the light mode and `Dark` for the rest, since the system mode renders the dark theme.
+    /// Returns the style a launch theme opens in: `Obsidian` and `LightFacet` for the choices of
+    /// the same name, otherwise `Light` for the light mode and `Dark` for the rest, since the
+    /// system mode renders the dark theme.
     fn for_theme(theme: GalleryTheme) -> Self {
         match theme {
             GalleryTheme::Obsidian => Self::Obsidian,
