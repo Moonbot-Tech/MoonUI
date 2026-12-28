@@ -297,8 +297,8 @@ fn page_index(page: &str) -> Option<usize> {
         .position(|candidate| candidate.eq_ignore_ascii_case(page))
 }
 
-/// Parses a `--theme` value, in any letter case: `obsidian` names that bundled theme, and
-/// anything else is read as a theme mode by [`parse_theme_mode`].
+/// Parses a `--theme` value, in any letter case: `obsidian` and `light-facet` name those
+/// choices, and anything else is read as a theme mode by [`parse_theme_mode`].
 fn parse_gallery_theme(name: &str) -> Option<GalleryTheme> {
     if name.eq_ignore_ascii_case("obsidian") {
         Some(GalleryTheme::Obsidian)
