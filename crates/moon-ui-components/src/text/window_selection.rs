@@ -62,6 +62,15 @@ impl SelectionEndpoint {
     fn view_id(&self) -> Option<EntityId> {
         self.view.as_ref().map(|view| view.entity_id())
     }
+
+    /// The view this endpoint actually hit, `None` once that view is dropped
+    /// or when the endpoint is only proxy-anchored from blank space.
+    fn hit_view(&self) -> Option<Entity<TextViewState>> {
+        self.view
+            .as_ref()
+            .filter(|_| self.inside)
+            .and_then(|view| view.upgrade())
+    }
 }
 
 impl WindowTextSelection {
@@ -248,13 +257,11 @@ impl Root {
         // GPUI's focus-on-mouse-down would otherwise mark default-prevented.
         // Only focus the view when the press actually hit it. A proxy-anchored
         // endpoint (blank space) must not steal focus from wherever it was.
-        if endpoint.inside {
-            if let Some(view) = endpoint.view.as_ref().and_then(|v| v.upgrade()) {
-                view.update(cx, |state, cx| {
-                    state.is_selecting = true;
-                    state.focus_handle.focus(window, cx);
-                });
-            }
+        if let Some(view) = endpoint.hit_view() {
+            view.update(cx, |state, cx| {
+                state.is_selecting = true;
+                state.focus_handle.focus(window, cx);
+            });
         }
         self.text_selection.anchor = Some(endpoint.clone());
         self.text_selection.cursor = Some(endpoint);
@@ -292,9 +299,7 @@ impl Root {
             .text_selection
             .anchor
             .as_ref()
-            .filter(|e| e.inside)
-            .and_then(|e| e.view.as_ref())
-            .and_then(|v| v.upgrade())
+            .and_then(SelectionEndpoint::hit_view)
         {
             view.update(cx, |state, cx| {
                 if state.scrollable {
@@ -319,9 +324,7 @@ impl Root {
             .text_selection
             .anchor
             .as_ref()
-            .filter(|e| e.inside)
-            .and_then(|e| e.view.as_ref())
-            .and_then(|v| v.upgrade())
+            .and_then(SelectionEndpoint::hit_view)
         {
             view.update(cx, |state, cx| {
                 state.is_selecting = false;
