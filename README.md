@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://moonbot.pro">
+  <a href="https://moonbot.pro/?utm_source=github&amp;utm_medium=social&amp;utm_campaign=organic&amp;utm_content=moonui_logo">
     <img src="assets/moonbot-logo-full.svg" alt="Moonbot" width="220">
   </a>
 </p>
@@ -142,5 +142,5 @@ MoonUI preserves upstream licensing from the projects it is built from.
 ---
 
 <p align="center">
-  Moonbot · the GPUI runtime &amp; UI toolkit behind <a href="https://github.com/Moonbot-Tech/MoonTerminal">MoonTerminal</a> · <a href="https://moonbot.pro">moonbot.pro</a>
+  Moonbot · the GPUI runtime &amp; UI toolkit behind <a href="https://github.com/Moonbot-Tech/MoonTerminal">MoonTerminal</a> · <a href="https://moonbot.pro/?utm_source=github&amp;utm_medium=social&amp;utm_campaign=organic&amp;utm_content=moonui_footer">moonbot.pro</a>
 </p>
