@@ -633,6 +633,9 @@ impl Element for TextSelectionController {
 }
 
 #[cfg(test)]
+mod anchor_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::global_state::GlobalState;
     use crate::{
