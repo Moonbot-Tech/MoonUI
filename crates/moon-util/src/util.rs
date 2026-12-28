@@ -649,17 +649,30 @@ impl<T: Ord + Clone> RangeExt<T> for RangeInclusive<T> {
 ///
 /// This is useful for turning regular alphanumerically sorted sequences as `1-abc, 10, 11-def, .., 2, 21-abc`
 /// into `1-abc, 2, 10, 11-def, .., 21-abc`
+///
+/// The first field is the leading number, the second the text after it. A leading number too large
+/// for a `u64` stays in the text, without its leading zeros, and the first field is `None`: text
+/// that starts with a digit is always such a number.
 #[derive(Debug, PartialEq, Eq)]
 pub struct NumericPrefixWithSuffix<'a>(Option<u64>, &'a str);
 
 impl<'a> NumericPrefixWithSuffix<'a> {
+    /// Splits the leading ASCII digits off `str`. A number of any length keeps its value.
     pub fn from_numeric_prefixed_str(str: &'a str) -> Self {
-        let i = str.chars().take_while(|c| c.is_ascii_digit()).count();
-        let (prefix, remainder) = str.split_at(i);
+        let (prefix, remainder) = split_leading_digits(str);
 
-        let prefix = prefix.parse().ok();
-        Self(prefix, remainder)
+        match prefix.parse() {
+            Ok(number) => Self(Some(number), remainder),
+            // No digits at all, or a number past `u64::MAX`, which `cmp` orders by its digits.
+            Err(_) => Self(None, str.trim_start_matches('0')),
+        }
     }
+}
+
+/// Splits `str` into its leading ASCII digits, possibly none, and the rest.
+fn split_leading_digits(str: &str) -> (&str, &str) {
+    let i = str.chars().take_while(|c| c.is_ascii_digit()).count();
+    str.split_at(i)
 }
 
 /// When dealing with equality, we need to consider the case of the strings to achieve strict equality
@@ -667,9 +680,19 @@ impl<'a> NumericPrefixWithSuffix<'a> {
 impl Ord for NumericPrefixWithSuffix<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self.0, other.0) {
-            (None, None) => UniCase::new(self.1)
-                .cmp(&UniCase::new(other.1))
-                .then_with(|| self.1.cmp(other.1).reverse()),
+            (None, None) => {
+                // Digits here are a number past `u64::MAX` without leading zeros: it sorts before
+                // text, more digits are larger, and an equal count compares digit by digit.
+                let (a_digits, a_suffix) = split_leading_digits(self.1);
+                let (b_digits, b_suffix) = split_leading_digits(other.1);
+                a_digits
+                    .is_empty()
+                    .cmp(&b_digits.is_empty())
+                    .then_with(|| a_digits.len().cmp(&b_digits.len()))
+                    .then_with(|| a_digits.cmp(b_digits))
+                    .then_with(|| UniCase::new(a_suffix).cmp(&UniCase::new(b_suffix)))
+                    .then_with(|| a_suffix.cmp(b_suffix).reverse())
+            }
             (None, Some(_)) => Ordering::Greater,
             (Some(_), None) => Ordering::Less,
             (Some(a), Some(b)) => a.cmp(&b).then_with(|| {
