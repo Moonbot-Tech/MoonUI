@@ -1,7 +1,84 @@
-//! Guards the surface and the arrow a tooltip paints under each theme skin.
+//! Guards tooltip hover ownership and the surface and arrow under each theme skin.
 
 use super::{MoonTooltipPlacement, MoonTooltipSize, tooltip_arrow_color, tooltip_facet};
 use crate::moon::{MoonFacetKind, MoonPalette, MoonSkin, MoonThemeTokens, facet};
+use crate::tooltip::{ManagedTooltipExt, Tooltip};
+use gpui::{
+    AppContext as _, Context, InteractiveElement, IntoElement, Modifiers, ParentElement, Render,
+    Styled, VisualTestContext, Window, div, point, px,
+};
+use std::time::Duration;
+
+/// Two unscoped rows whose hover handlers run in reverse paint order.
+struct TooltipRows;
+
+impl Render for TooltipRows {
+    /// Give each trigger and its deferred tooltip a distinct selector in the test window.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .children(
+                [("first", "first-tip"), ("second", "second-tip")].map(|(row, tip)| {
+                    div()
+                        .id(row)
+                        .debug_selector(move || row.into())
+                        .relative()
+                        .size(px(44.))
+                        .managed_tooltip(move |window, cx| {
+                            Tooltip::element(move |_, _| {
+                                div().debug_selector(move || tip.into()).size(px(12.))
+                            })
+                            .build(window, cx)
+                        })
+                }),
+            )
+    }
+}
+
+/// An unconditional leave from the first row cancels the later-painted row's pending
+/// tooltip or hides its visible one after the grace period. A real exit must still hide it.
+#[gpui::test]
+fn unscoped_tooltip_survives_the_previous_rows_leave(cx: &mut gpui::TestAppContext) {
+    use crate::moon::{MoonTheme, MoonThemeConfig};
+
+    cx.update(crate::init);
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        for already_visible in [false, true] {
+            let window = cx.add_window(|window, cx| {
+                let view = cx.new(|_| TooltipRows);
+                crate::Root::new(view, window, cx).bordered(false)
+            });
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let settle = |cx: &mut VisualTestContext| {
+                cx.dispatcher.advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            };
+            let first = cx.debug_bounds("first").unwrap().center();
+            let second = cx.debug_bounds("second").unwrap().center();
+            cx.simulate_mouse_move(first, None, Modifiers::none());
+            if already_visible {
+                settle(&mut cx);
+                assert!(cx.debug_bounds("first-tip").is_some());
+            }
+            cx.simulate_mouse_move(second, None, Modifiers::none());
+            settle(&mut cx);
+            assert!(
+                cx.debug_bounds("second-tip").is_some(),
+                "previous row cancelled the new tooltip"
+            );
+            assert!(cx.debug_bounds("first-tip").is_none());
+            cx.simulate_mouse_move(point(px(200.), px(200.)), None, Modifiers::none());
+            settle(&mut cx);
+            assert!(cx.debug_bounds("second-tip").is_none());
+        }
+    }
+}
 
 const ALL_PLACEMENTS: [MoonTooltipPlacement; 4] = [
     MoonTooltipPlacement::Top,

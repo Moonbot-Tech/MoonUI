@@ -666,6 +666,7 @@ fn checkbox_mark(
 }
 
 impl RenderOnce for Checkbox {
+    /// Render the themed checkbox with a ring for keyboard focus in this window.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let checked = self.checked || self.indeterminate;
         let tokens = MoonTheme::active_tokens(cx);
@@ -682,7 +683,7 @@ impl RenderOnce for Checkbox {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        let focus_visible = focus_handle.is_focused(window) && window.last_input_was_keyboard();
 
         // Empty text counts as no text, so a bare checkbox never gains the text column and, with
         // it, the box-to-text gap and a text line's height.
@@ -749,7 +750,7 @@ impl RenderOnce for Checkbox {
                                     .shadow(facet.shadows)
                             },
                         )
-                        .when(is_focused, |this| {
+                        .when(focus_visible, |this| {
                             this.child(choice_focus_ring(
                                 &self.id,
                                 metrics,
@@ -1099,6 +1100,8 @@ mod tests {
                 .expect("label must render");
             assert!(cx.debug_bounds("described:focus-ring").is_none());
 
+            // This harness has no Root to handle Tab, so advance focus explicitly.
+            cx.simulate_keystrokes("tab");
             cx.update(|window, cx| window.focus_next(cx));
             cx.run_until_parked();
 
@@ -1292,9 +1295,8 @@ mod tests {
         }
     }
 
-    /// Catches a checkbox that swallows focus on press: clicking it in a window where nothing is
-    /// focused must focus it (showing its ring), so Root's Tab handling can then move focus on to
-    /// the next checkbox. Without a focused start point Tab never reaches Root at all.
+    /// Catches painting a ring on click or swallowing focus on press. Tab must still reach
+    /// Root and show the ring on the next checkbox.
     #[gpui::test]
     fn test_click_focuses_checkbox_and_tab_continues(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext as _;
@@ -1311,7 +1313,7 @@ mod tests {
         let label = cx.debug_bounds("first:label").expect("label must render");
         cx.simulate_click(label.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert!(cx.debug_bounds("first:focus-ring").is_some());
+        assert!(cx.debug_bounds("first:focus-ring").is_none());
 
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();

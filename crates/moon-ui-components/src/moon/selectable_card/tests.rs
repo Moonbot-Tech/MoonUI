@@ -35,6 +35,30 @@ fn only_the_selected_card_takes_the_accent_border() {
     }
 }
 
+/// Feeding raw focus to either skin adds an extra shadow on mouse press. Suppressing
+/// focus altogether would also remove the two-pixel keyboard ring.
+#[test]
+fn only_keyboard_focus_adds_a_ring_to_an_unselected_card() {
+    use crate::moon::MoonThemeConfig;
+    use crate::moon::button::scene_probe::{Pointer, painted};
+
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+        MoonThemeConfig::moon_obsidian(),
+    ] {
+        let card = || MoonSelectableCard::new("card").on_click(|_, _, _| {});
+        let idle = painted(config.clone(), Pointer::Away, card);
+        let pressed = painted(config.clone(), Pointer::Pressed, card);
+        assert_eq!(pressed.shadows, idle.shadows);
+        let focused = painted(config, Pointer::AwayWithKeyboardFocus, card);
+        assert_eq!(focused.shadows.len(), idle.shadows.len() + 1);
+        let ring = focused.shadows.last().unwrap();
+        assert_eq!(ring.spread_radius, px(2.));
+        assert_eq!(ring.blur_radius, px(0.));
+    }
+}
+
 /// Root view with one enabled and one disabled card inside a clickable ancestor.
 struct CardHarness {
     clicks: Rc<RefCell<Vec<&'static str>>>,

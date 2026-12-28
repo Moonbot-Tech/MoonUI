@@ -495,7 +495,10 @@ where
         let show_clean = self.state.cleanable && self.selected_index(cx).is_some();
         let bounds = self.state.bounds;
         let allow_open = !(self.state.open || self.state.disabled);
-        let outline_visible = self.state.open || (is_focused && !self.state.disabled);
+        // A toolbar button keeps focus when the menu closes. Only the field-style
+        // trigger uses its input outline during pointer interaction.
+        let outline_visible = (self.trigger_variant.is_none() || window.last_input_was_keyboard())
+            && (self.state.open || (is_focused && !self.state.disabled));
         let popup_radius = cx.theme().radius.min(px(8.));
 
         let (bg, fg) = input_style(self.state.disabled, cx);
@@ -579,7 +582,10 @@ where
                             .hover(move |this| hovered.paint(this))
                             .active(move |this| pressed.paint(this))
                     })
-                    .when(outline_visible, |this| this.focused_border(cx))
+                    .when(outline_visible, |this| {
+                        this.focused_border(cx)
+                            .debug_selector(|| "select-outline".into())
+                    })
                     .when(allow_open, |this| {
                         this.on_click(cx.listener(Self::toggle_menu))
                     })

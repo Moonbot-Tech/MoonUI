@@ -1,4 +1,4 @@
-//! Scene-order regression for select menus overlapping their hosting popover.
+//! Regression coverage for select trigger focus and menu layering inside popovers.
 
 use super::{MoonSelect, MoonSelectItem, MoonSelectState};
 use crate::moon::{IndexPath, MoonPopover, MoonTheme, MoonThemeConfig};
@@ -8,6 +8,58 @@ use gpui::{
     Render, Scene, Size, Styled as _, Window, div, point, px, size,
 };
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
+
+/// A select with either a toolbar button or the ordinary field as its trigger.
+struct TriggerHarness {
+    state: Entity<MoonSelectState<usize>>,
+    button: bool,
+}
+
+impl Render for TriggerHarness {
+    /// Keep the select narrow so the test can dismiss the menu by clicking outside it.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut select = MoonSelect::new(&self.state);
+        if self.button {
+            select = select.trigger_variant(crate::moon::MoonButtonVariant::Panel);
+        }
+        div().w(px(180.)).h(px(32.)).child(select)
+    }
+}
+
+/// Restoring focus on dismissal must not leave the toolbar button outlined after a
+/// mouse click. Suppressing all outlines would lose keyboard focus and the field border.
+#[gpui::test]
+fn button_trigger_only_shows_restored_focus_for_keyboard(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, VisualTestContext};
+
+    cx.update(crate::init);
+    for config in [
+        MoonThemeConfig::moon_terminal(),
+        MoonThemeConfig::moon_light(),
+    ] {
+        cx.update(|cx| MoonTheme::install_config(config, cx));
+        for button in [true, false] {
+            let window = cx.add_window(|window, cx| {
+                let state = cx.new(|cx| {
+                    MoonSelectState::new([MoonSelectItem::new(0, "One")], None, window, cx)
+                });
+                state.update(cx, |state, _| state.set_open(true));
+                TriggerHarness { state, button }
+            });
+            let mut cx = VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let menu = cx.debug_bounds("select-menu").expect("menu must open");
+            assert_eq!(cx.debug_bounds("select-outline").is_some(), !button);
+            let outside = point(menu.right() + px(20.), menu.center().y);
+            cx.simulate_click(outside, Modifiers::none());
+            assert!(cx.debug_bounds("select-menu").is_none());
+            assert_eq!(cx.debug_bounds("select-outline").is_some(), !button);
+            // The bare harness has no Root to move focus away on Tab.
+            cx.simulate_keystrokes("tab");
+            assert!(cx.debug_bounds("select-outline").is_some());
+        }
+    }
+}
 
 /// Records submitted quads without pretending to rasterize text or pixels.
 struct SceneRecorder(Rc<RefCell<Vec<Quad>>>);

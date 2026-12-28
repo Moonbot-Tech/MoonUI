@@ -243,10 +243,11 @@ impl RenderOnce for MoonSelectableCard {
             )
             .read(cx)
             .clone();
-        let focused = interactive && focus_handle.is_focused(window);
-        let chrome = card_chrome(self.selected, focused, accent, p);
+        let focus_visible =
+            interactive && focus_handle.is_focused(window) && window.last_input_was_keyboard();
+        let chrome = card_chrome(self.selected, focus_visible, accent, p);
         // `None` under the Flat skin, where `chrome` alone paints the card.
-        let card_facet = card_facet(self.selected, focused, accent, &tokens);
+        let card_facet = card_facet(self.selected, focus_visible, accent, &tokens);
         let facet_hover_edge = card_facet.as_ref().map(|card_facet| card_facet.hover_edge);
         let id = self.id.clone();
 

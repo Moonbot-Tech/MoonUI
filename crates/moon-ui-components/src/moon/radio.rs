@@ -202,7 +202,7 @@ impl RenderOnce for MoonRadio {
             .use_keyed_state(state_id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
-        let is_focused = focus_handle.is_focused(window);
+        let focus_visible = focus_handle.is_focused(window) && window.last_input_was_keyboard();
         // Empty text counts as no text, so a bare radio never gains the text column and its gap.
         let label = self.label.filter(|label| !label.is_empty());
         let description = self
@@ -244,7 +244,7 @@ impl RenderOnce for MoonRadio {
                         .shadow(facet.shadows)
                 },
             )
-            .when(is_focused, |this| {
+            .when(focus_visible, |this| {
                 this.child(choice_focus_ring(
                     &self.id,
                     choice,

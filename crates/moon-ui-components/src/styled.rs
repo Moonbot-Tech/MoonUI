@@ -1,7 +1,8 @@
 use crate::ActiveTheme;
 use gpui::{
-    App, BoxShadow, Corners, DefiniteLength, Div, Edges, FocusHandle, Hsla, ParentElement, Pixels,
-    Refineable, StyleRefinement, Styled, Window, div, point, px,
+    App, BoxShadow, Corners, DefiniteLength, Div, Edges, FocusHandle, Hsla,
+    InteractiveElement as _, ParentElement, Pixels, Refineable, StyleRefinement, Styled, Window,
+    div, point, px,
 };
 use serde::{Deserialize, Serialize};
 
@@ -546,8 +547,9 @@ pub(crate) trait FocusableExt<T: ParentElement + Styled + Sized> {
 }
 
 impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
+    /// Add the themed ring at the given margins only during keyboard navigation.
     fn focus_ring(mut self, is_focused: bool, margins: Pixels, window: &Window, cx: &App) -> Self {
-        if !is_focused {
+        if !is_focused || !window.last_input_was_keyboard() {
             return self;
         }
 
@@ -613,6 +615,7 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
 
         self.child(
             div()
+                .debug_selector(|| "control-focus-ring".into())
                 .flex_none()
                 .absolute()
                 .top(-(inset + border_widths.top))
