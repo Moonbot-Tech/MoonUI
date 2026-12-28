@@ -472,6 +472,10 @@ pub fn merge_non_null_json_value_into(source: serde_json::Value, target: &mut se
     }
 }
 
+/// Widens `range` by `additional_before` and `additional_after` and yields the
+/// indices it covers modulo `wrap_length`, in ascending order. `range` must lie
+/// within `0..wrap_length`. If the wrapping causes overlap, duplicates are not
+/// emitted: the whole `0..wrap_length` is yielded once.
 pub fn expanded_and_wrapped_usize_range(
     range: Range<usize>,
     additional_before: usize,
@@ -484,14 +488,14 @@ pub fn expanded_and_wrapped_usize_range(
         Either::Left(0..wrap_length)
     } else if start_wraps {
         let wrapped_start = (range.start + wrap_length).saturating_sub(additional_before);
-        if wrapped_start <= range.end {
+        if wrapped_start <= range.end + additional_after {
             Either::Left(0..wrap_length)
         } else {
             Either::Right((0..range.end + additional_after).chain(wrapped_start..wrap_length))
         }
     } else if end_wraps {
         let wrapped_end = range.end + additional_after - wrap_length;
-        if range.start <= wrapped_end {
+        if range.start - additional_before <= wrapped_end {
             Either::Left(0..wrap_length)
         } else {
             Either::Right((0..wrapped_end).chain(range.start - additional_before..wrap_length))
