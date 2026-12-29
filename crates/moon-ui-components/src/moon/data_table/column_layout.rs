@@ -51,6 +51,20 @@ pub(super) fn ordered_columns(
         .collect()
 }
 
+/// Select the columns that share spare width in a row or the suffix of a drag.
+fn growth_group(columns: &[MoonDataTableColumn]) -> impl Fn(&MoonDataTableColumn) -> bool + use<> {
+    let untouched = columns.iter().any(|c| !c.no_grow && !c.user_sized);
+    let fillers = columns.iter().any(|c| !c.no_grow && c.fill);
+    move |c| {
+        !c.no_grow
+            && if untouched {
+                !c.user_sized
+            } else {
+                !fillers || c.fill
+            }
+    }
+}
+
 /// Size the ordered render copies in `columns` to the space `available` after the row
 /// header or a dragged divider. Apply `width_policy` only when the columns overflow.
 /// `snap` rounds logical widths to the window's device pixels, as GPUI does for fixed lengths.
@@ -73,16 +87,13 @@ pub(super) fn auto_width_columns(
         return;
     }
 
-    // A resize retains every visible width. Fall back to those weights only once the
-    // last untouched, growable column is gone.
-    let untouched = columns.iter().any(|c| !c.no_grow && !c.user_sized);
-    let pinned = |c: &MoonDataTableColumn| c.no_grow || (untouched && c.user_sized);
+    let grows = growth_group(columns);
     let fixed: f32 = columns
         .iter()
-        .filter(|c| pinned(c))
+        .filter(|c| !grows(c))
         .map(|c| snap(c.width))
         .sum();
-    let weight: f32 = columns.iter().filter(|c| !pinned(c)).map(|c| c.width).sum();
+    let weight: f32 = columns.iter().filter(|c| grows(c)).map(|c| c.width).sum();
     // At a different display scale, rounding saved widths can consume all the spare
     // space. Keep the remaining columns at their base widths instead of shrinking them.
     if weight <= 0.0 || snap(available - fixed) < snap(weight) {
@@ -94,8 +105,7 @@ pub(super) fn auto_width_columns(
     let mut used = 0.0;
     let mut edge = 0.0;
     for column in columns {
-        column.fill = false;
-        if pinned(column) {
+        if !grows(column) {
             column.width = snap(column.width);
             continue;
         }
@@ -103,6 +113,41 @@ pub(super) fn auto_width_columns(
         let next = snap((available - fixed) * (used / weight));
         column.width = next - edge;
         edge = next;
+    }
+}
+
+/// Give back space to a widening divider from its visible `right` suffix.
+/// With a filler, only the group owning the spare space gives it back. Without
+/// one, Fit shrinks the suffix and Preserve scrolls.
+pub(super) fn shrink_after_divider(
+    right: &mut [MoonDataTableColumn],
+    available: f32,
+    policy: MoonDataTableWidthPolicy,
+    snap: impl Fn(f32) -> f32 + Copy,
+) {
+    let grows = growth_group(right);
+    let has_filler = right.iter().any(|c| !c.no_grow && c.fill);
+    if !has_filler && policy == MoonDataTableWidthPolicy::Preserve {
+        return;
+    }
+    // A neighbour already narrower than its Fit minimum must never jump up to it.
+    let floors: Vec<_> = right
+        .iter()
+        .map(|c| {
+            if has_filler && !grows(c) {
+                c.width
+            } else {
+                let floor = match policy {
+                    MoonDataTableWidthPolicy::Fit => c.floor(),
+                    MoonDataTableWidthPolicy::Preserve => super::MIN_COLUMN_WIDTH,
+                };
+                snap(floor).min(c.width)
+            }
+        })
+        .collect();
+    downscale_columns_to_available(right, available, &floors, snap);
+    for column in right {
+        column.width = snap(column.width);
     }
 }
 
@@ -118,7 +163,7 @@ pub(super) fn auto_width_columns(
 ///     available: Width available after the optional row header.
 ///     floors: One minimum per column in display order.
 ///     snap: The window's device-pixel rounding function.
-pub(super) fn downscale_columns_to_available(
+fn downscale_columns_to_available(
     columns: &mut [MoonDataTableColumn],
     available: f32,
     floors: &[f32],
@@ -131,7 +176,6 @@ pub(super) fn downscale_columns_to_available(
     if available <= floors.iter().sum::<f32>() {
         for (column, floor) in columns.iter_mut().zip(floors) {
             column.width = *floor;
-            column.fill = false;
         }
         return;
     }
@@ -174,7 +218,6 @@ pub(super) fn downscale_columns_to_available(
         } else {
             (column.width * scale).max(*floor)
         };
-        column.fill = false;
     }
     // Preserve independently rounded Fit widths when they already close. Otherwise
     // round edges now so the first move cannot shift the entire rounding error to the right.

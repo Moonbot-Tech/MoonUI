@@ -98,8 +98,9 @@ fn is_select_all_shortcut(key: &str, modifiers: Modifiers) -> bool {
     key == "a" && modifiers == Modifiers::secondary_key()
 }
 
-/// How to handle columns wider than the viewport. Both policies share spare room
-/// proportionally among untouched growable columns, falling back to saved widths.
+/// How to handle columns wider than the viewport. In either policy spare room
+/// goes to untouched columns, then declared fillers, then all saved columns.
+/// Only growable columns participate, in proportion to their widths.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MoonDataTableWidthPolicy {
     /// Shrink overflowing columns to fit whenever their minimum widths permit.
@@ -129,11 +130,12 @@ pub struct MoonDataTableColumn {
     /// content is — the widest figure in a numeric column — sets it so a narrow viewport shrinks
     /// the column toward that figure and stops there instead of cutting it. Spare space can
     /// still grow a narrower column proportionally. Fit may raise a column to its minimum
-    /// when the viewport shrinks. During a drag, Fit limits widening at the minimums of
-    /// the columns to the right, keeping already narrower columns at their current widths.
-    /// The dragged column itself can shrink to [`MIN_COLUMN_WIDTH`] or keep a smaller
-    /// starting width. Preserve ignores per-column minimums.
+    /// when the viewport shrinks. A Fit drag scrolls once its neighbours reach their
+    /// minimums. In an overflowing Fit table the dragged column also stops at its
+    /// minimum. A column already narrower keeps its starting width as the floor.
+    /// Preserve ignores per-column minimums.
     pub min_width: f32,
+    /// Share spare width with other fillers when no untouched column can grow.
     pub fill: bool,
     /// Exclude this column from growth even when every visible width is saved.
     /// Fit mode can still shrink it. The [`Self::fill`] and [`Self::no_grow`] builders
@@ -146,8 +148,8 @@ pub struct MoonDataTableColumn {
     pub fixed_left: bool,
     /// Whether the column has a retained user width.
     ///
-    /// These widths stay fixed while an untouched column can grow. Otherwise they share
-    /// spare space proportionally, except for [`Self::no_grow`] columns.
+    /// These widths stay fixed while an untouched column can grow. Otherwise eligible
+    /// [`Self::fill`] columns share the spare width, or all growable columns if none fill.
     pub user_sized: bool,
 }
 
@@ -181,7 +183,8 @@ impl MoonDataTableColumn {
         self
     }
 
-    /// Make this column consume remaining width and clear any [`Self::no_grow`] setting.
+    /// Give this column priority over other saved widths once no untouched column
+    /// can grow. Clears [`Self::no_grow`] and returns the updated column.
     pub fn fill(mut self) -> Self {
         self.fill = true;
         self.no_grow = false;
@@ -223,9 +226,9 @@ impl MoonDataTableColumn {
         self.min_width.max(MIN_COLUMN_WIDTH)
     }
 
+    /// Use the resolved width directly so flex cannot reclaim space during a drag.
     fn as_table_column(&self) -> MoonTableColumn {
-        let column = MoonTableColumn::new(self.title.clone(), self.width).align(self.align);
-        if self.fill { column.fill() } else { column }
+        MoonTableColumn::new(self.title.clone(), self.width).align(self.align)
     }
 }
 
@@ -379,6 +382,8 @@ pub struct MoonDataTableState {
     pub right_clicked_cell: Option<(usize, usize)>,
     pub context_menu: Option<MoonDataTableContext>,
     resize: Option<drag::ColumnResize>,
+    resize_overflow: Option<drag::ResizeOverflow>,
+    width_edits: drag::WidthEdits,
     horizontal_scroll_handle: ScrollHandle,
     viewport_width: f32,
 }
@@ -400,6 +405,8 @@ impl MoonDataTableState {
             right_clicked_cell: None,
             context_menu: None,
             resize: None,
+            resize_overflow: None,
+            width_edits: drag::WidthEdits::default(),
             horizontal_scroll_handle: ScrollHandle::default(),
             viewport_width: 0.0,
         }
@@ -483,12 +490,15 @@ impl MoonDataTableState {
         self.viewport_width
     }
 
+    /// Record the measured width and resume fitting a released drag when it changes.
+    /// Returns whether the change warrants a new layout.
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         let width = width.max(0.0);
         if (self.viewport_width - width).abs() <= 0.5 {
             return false;
         }
         self.viewport_width = width;
+        self.resize_overflow = None;
         true
     }
 
@@ -540,9 +550,15 @@ impl MoonDataTableState {
         }
     }
 
+    /// Save a width by key, clamped to the shared minimum. On a measured table
+    /// a trailing filler can give space back to the edited column.
     pub fn set_column_width(&mut self, key: impl Into<String>, width: f32) {
-        self.column_widths
-            .insert(key.into(), width.max(MIN_COLUMN_WIDTH));
+        let key = key.into();
+        let width = width.max(MIN_COLUMN_WIDTH);
+        let prior = self.column_widths.insert(key.clone(), width);
+        if self.viewport_width > 0.0 {
+            self.width_edits.set(self.viewport_width, key, prior, width);
+        }
     }
 
     pub fn set_column_order(&mut self, order: impl IntoIterator<Item = SharedString>) {
@@ -1036,24 +1052,10 @@ impl RenderOnce for MoonDataTable {
             .iter()
             .map(|column| column.key.clone())
             .collect();
-        let mut columns = Self::ordered_columns(self.columns, state.read(cx));
         let available = viewport_width - f32::from(window.pixel_snap(px(row_header_width)));
-        if state
+        let columns = state
             .read(cx)
-            .resize
-            .as_ref()
-            .is_some_and(|resize| resize.moved)
-        {
-            // The gesture already fitted the suffix. Even a flex column must leave
-            // the space after a dragged last divider empty until release.
-            for column in &mut columns {
-                column.fill = false;
-            }
-        } else {
-            column_layout::auto_width_columns(&mut columns, available, width_policy, |width| {
-                f32::from(window.pixel_snap(px(width)))
-            });
-        }
+            .layout_columns(self.columns, available, width_policy, window);
         // Permutation: displayed column position -> index of that column in the original
         // (render_row) order. Used to reorder each row's cells in lockstep with the header.
         let cell_perm: Rc<Vec<usize>> = Rc::new(
