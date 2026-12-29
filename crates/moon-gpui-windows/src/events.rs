@@ -140,7 +140,8 @@ impl WindowsWindowInner {
         }
     }
 
-    fn handle_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+    /// Update the origin and lift any work-area cap when moving to a larger monitor.
+    fn handle_move_msg(self: &Rc<Self>, handle: HWND, lparam: LPARAM) -> Option<isize> {
         let origin = logical_point(
             lparam.signed_loword() as f32,
             lparam.signed_hiword() as f32,
@@ -165,6 +166,7 @@ impl WindowsWindowInner {
                 self.state.display.set(WindowsDisplay::new(
                     WindowsDisplay::display_id_for_monitor(monitor),
                 )?);
+                self.request_minimum_fit();
             }
         }
         if let Some(mut callback) = self.state.callbacks.moved.take() {
@@ -843,8 +845,9 @@ impl WindowsWindowInner {
         }
     }
 
+    /// Adopt the new DPI and recheck the logical minimum after the suggested resize.
     fn handle_dpi_changed_msg(
-        &self,
+        self: &Rc<Self>,
         handle: HWND,
         wparam: WPARAM,
         lparam: LPARAM,
@@ -912,6 +915,7 @@ impl WindowsWindowInner {
                 .context("unable to set window position after dpi has changed")
                 .log_err();
             }
+            self.request_minimum_fit();
         }
 
         Some(0)

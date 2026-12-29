@@ -1265,6 +1265,8 @@ pub struct Window {
     should_close: RefCell<Option<WindowCloseCallback>>,
     pub(crate) platform_window: Box<dyn PlatformWindow>,
     min_size: Option<Size<Pixels>>,
+    // Outer None means no deferred request. Inner None clears the limit.
+    pending_min_size: Option<Option<Size<Pixels>>>,
     display_id: Option<DisplayId>,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Arc<WindowTextSystem>,
@@ -1921,6 +1923,7 @@ impl Window {
             should_close: RefCell::new(None),
             platform_window,
             min_size: window_min_size,
+            pending_min_size: None,
             display_id,
             sprite_atlas,
             text_system,
@@ -2670,18 +2673,27 @@ impl Window {
     /// growth waits for restoration when suspension or a minimize request is known.
     /// Bounds observers run after the current update.
     pub fn set_min_size(&mut self, minimum: Option<Size<Pixels>>, cx: &mut App) {
-        if self.min_size == minimum {
+        if self.pending_min_size.unwrap_or(self.min_size) == minimum {
             return;
         }
-        self.min_size = minimum;
-        if self.invalidator.not_drawing() {
+        if !self.invalidator.not_drawing() || self.pending_min_size.is_some() {
+            if self.pending_min_size.replace(minimum).is_none() {
+                self.defer(cx, |window, _| {
+                    if let Some(minimum) = window.pending_min_size.take() {
+                        window.apply_min_size(minimum);
+                    }
+                });
+            }
+            return;
+        }
+        self.apply_min_size(minimum);
+    }
+
+    /// A draw may have changed its mind and returned to the installed limit.
+    fn apply_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        if self.min_size != minimum {
+            self.min_size = minimum;
             self.platform_window.set_min_size(minimum);
-        } else {
-            self.defer(cx, move |window, _| {
-                if window.min_size == minimum {
-                    window.platform_window.set_min_size(minimum);
-                }
-            });
         }
     }
 

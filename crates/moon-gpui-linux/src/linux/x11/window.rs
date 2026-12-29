@@ -71,6 +71,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_HIDDEN,
         _NET_CURRENT_DESKTOP,
         _NET_WORKAREA,
+        _NET_FRAME_EXTENTS,
         _NET_WM_STATE_FOCUSED,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_ACTIVE_WINDOW,
@@ -1257,6 +1258,32 @@ impl X11WindowStatePtr {
         monitor
     }
 
+    /// Translate the work area into the space used by ConfigureWindow: with default
+    /// north-west gravity the origin belongs to the frame, but the size is the client's.
+    fn client_work_area(&self, state: &X11WindowState) -> (Bounds<i32>, Point<i32>) {
+        let mut work = self.work_area(state);
+        let mut offset = Point::default();
+        if let Ok(cookie) = self.xcb.get_property(
+            false,
+            self.x_window,
+            state.atoms._NET_FRAME_EXTENTS,
+            xproto::AtomEnum::CARDINAL,
+            0,
+            4,
+        ) && let Ok(reply) = cookie.reply()
+            && let Some(mut values) = reply.value32()
+            && let (Some(left), Some(right), Some(top), Some(bottom)) =
+                (values.next(), values.next(), values.next(), values.next())
+            && left.saturating_add(right) < work.size.width as u32
+            && top.saturating_add(bottom) < work.size.height as u32
+        {
+            offset = gpui::point(left as i32, top as i32);
+            work.size.width -= (left + right) as i32;
+            work.size.height -= (top + bottom) as i32;
+        }
+        (work, offset)
+    }
+
     /// Publish device-pixel hints, preserving the GPU ceiling, then request one ConfigureNotify.
     fn apply_minimum(&self) -> anyhow::Result<()> {
         let state = self.state.borrow();
@@ -1264,7 +1291,7 @@ impl X11WindowStatePtr {
         let max = state.renderer.max_texture_size() as i32;
         hints.max_size = Some((max, max));
         let target = state.runtime_minimum.and_then(|minimum| {
-            let work = self.work_area(&state);
+            let (work, offset) = self.client_work_area(&state);
             let minimum = minimum
                 .to_device_pixels(state.scale_factor)
                 .map(|v| v.0.clamp(0, max));
@@ -1273,10 +1300,15 @@ impl X11WindowStatePtr {
             if state.is_special() {
                 return None;
             }
-            let current = self
+            let mut current = self
                 .bounds_on_root(&state)
                 .to_device_pixels(state.scale_factor)
                 .map(|p| p.0);
+            current.origin -= offset;
+            // PropertyNotify can precede the ConfigureNotify that updates the cached size.
+            if let Ok(extent) = query_render_extent(&self.xcb, self.x_window) {
+                current.size = extent.map(|p| p.0);
+            }
             gpui::fit_window_min_size(current, minimum, work)
         });
         check_reply(
@@ -1628,8 +1660,13 @@ impl X11WindowStatePtr {
             let previous_display = state.display.id();
             let pick_bounds = state.bounds;
             state.repick_display(pick_bounds);
-            let update_minimum =
-                state.runtime_minimum.is_some() && state.display.id() != previous_display;
+            let update_minimum = state.runtime_minimum.is_some_and(|minimum| {
+                state.display.id() != previous_display
+                    || (is_resize
+                        && !state.is_special()
+                        && (bounds.size.width < minimum.width
+                            || bounds.size.height < minimum.height))
+            });
 
             let gpu_size = render_extent(&extent?);
             let now = Instant::now();

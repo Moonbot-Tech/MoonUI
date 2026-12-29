@@ -112,6 +112,11 @@ switches them to version dependencies for publish-style output.
      state struct and its unit tests.
 
 
+   - `Window::set_min_size` changes the creation-time minimum in platform logical
+     pixels. Keep the coalesced draw request, the required `PlatformWindow` hook,
+     normal-frame fitting and restore handling on each backend. Windows tracking
+     must scale the client limit at the current DPI before adding native borders.
+     The test platform covers resize notifications and calls from a bounds observer.
    - `Window::content_zoom` / `set_content_zoom`: browser-style page zoom per
      window. The `scale_factor` field holds the platform factor times the zoom,
      `viewport_size` the platform content size divided by it, both recomputed

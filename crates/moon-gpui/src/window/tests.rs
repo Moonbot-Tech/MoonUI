@@ -478,12 +478,14 @@ fn min_size_survives_scale_changes_and_can_be_removed() {
     assert_eq!(platform.0.lock().bounds.size, small);
 }
 
-/// Requests the same limit on every render, including the redraw caused by the first request.
+/// Resolves competing requests to the same final limit on every render.
 struct MinimumView;
 
 impl Render for MinimumView {
-    /// Applying growth synchronously here would re-enter the view before rendering finishes.
+    /// A deferred closure per matching value would send the final limit twice.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_min_size(Some(size(px(600.), px(400.))), cx);
+        window.set_min_size(Some(size(px(900.), px(500.))), cx);
         window.set_min_size(Some(size(px(600.), px(400.))), cx);
         div()
     }

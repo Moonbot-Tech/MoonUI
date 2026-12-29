@@ -1250,11 +1250,14 @@ fn request_minimum_fit(state: Arc<Mutex<MacWindowState>>) {
             };
             let miniature: BOOL = unsafe { msg_send![window, isMiniaturized] };
             let screen = unsafe { window.screen() };
-            if screen == nil || miniature == YES || lock.is_fullscreen() || lock.is_maximized() {
+            if screen == nil || miniature == YES || lock.is_fullscreen() {
                 lock.fit_on_restore = true;
                 return;
             }
-            lock.fit_on_restore = false;
+            // A previous fit can fill the visible frame and look maximized. Always
+            // update the content limit so lowering it lets the user shrink again.
+            let maximized = lock.is_maximized();
+            lock.fit_on_restore = maximized;
             let current = lock.bounds();
             let content = lock.content_size();
             let frame = size(
@@ -1281,7 +1284,11 @@ fn request_minimum_fit(state: Arc<Mutex<MacWindowState>>) {
                     work.size.height - frame.height,
                 ))
                 .max(&Size::default());
-            let target = gpui::fit_window_min_size(current, outer, work);
+            let target = if maximized {
+                None
+            } else {
+                gpui::fit_window_min_size(current, outer, work)
+            };
             // A combined setFrame can report both a move and a resize. Deliver one final resize.
             let moved = lock.moved_callback.take();
             let resize = lock.resize_callback.take();

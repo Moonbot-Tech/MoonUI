@@ -208,7 +208,8 @@ impl WindowsWindowState {
         !self.is_fullscreen() && unsafe { IsZoomed(self.hwnd) }.as_bool()
     }
 
-    /// Get the current monitor work area in the same device coordinates as GetWindowRect.
+    /// Get the current work area for GetWindowRect. Invisible sizing margins may
+    /// extend outside rcWork, but the visible frame must stay inside it.
     pub(crate) fn work_area(&self) -> Option<Bounds<i32>> {
         let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
         let mut info = MONITORINFO {
@@ -218,7 +219,31 @@ impl WindowsWindowState {
         unsafe { GetMonitorInfoW(monitor, &mut info) }
             .ok()
             .log_err()?;
-        Some(rect_bounds(info.rcWork))
+        let mut work = info.rcWork;
+        let mut outer = RECT::default();
+        let mut visible = RECT::default();
+        if unsafe {
+            GetWindowRect(self.hwnd, &mut outer).is_ok()
+                && DwmGetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    (&raw mut visible).cast(),
+                    std::mem::size_of::<RECT>() as u32,
+                )
+                .is_ok()
+        } && visible.left >= outer.left
+            && visible.top >= outer.top
+            && visible.right <= outer.right
+            && visible.bottom <= outer.bottom
+            && visible.right > visible.left
+            && visible.bottom > visible.top
+        {
+            work.left -= visible.left - outer.left;
+            work.top -= visible.top - outer.top;
+            work.right += outer.right - visible.right;
+            work.bottom += outer.bottom - visible.bottom;
+        }
+        Some(rect_bounds(work))
     }
 
     /// Convert the logical client minimum at the current DPI, including the native frame.
@@ -313,6 +338,9 @@ impl WindowsWindowInner {
 
     /// Run outside the app borrow because SetWindowPos sends WM_SIZE and WM_MOVE inline.
     pub(crate) fn request_minimum_fit(self: &Rc<Self>) {
+        if !self.state.runtime_minimum.get() || self.state.min_size.get().is_none() {
+            return;
+        }
         let weak = Rc::downgrade(self);
         self.executor
             .spawn(async move {
@@ -436,6 +464,7 @@ impl WindowsWindowInner {
             .detach();
     }
 
+    /// Apply a hidden window's initial placement before fitting any runtime minimum.
     fn set_window_placement(self: &Rc<Self>) -> Result<()> {
         let Some(open_status) = self.state.initial_placement.take() else {
             return Ok(());
@@ -456,6 +485,7 @@ impl WindowsWindowInner {
             WindowOpenState::Windowed => unsafe {
                 SetWindowPlacement(self.hwnd, &open_status.placement)
                     .context("failed to set window placement")?;
+                self.request_minimum_fit();
             },
         }
         Ok(())
@@ -754,8 +784,11 @@ impl PlatformWindow for WindowsWindow {
     fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
         self.state.min_size.set(minimum);
         self.state.runtime_minimum.set(true);
+        let initial_placement = self.state.initial_placement.take();
+        self.state.initial_placement.set(initial_placement.clone());
         let defer = minimum.is_some()
-            && (self.state.is_maximized()
+            && (initial_placement.is_some()
+                || self.state.is_maximized()
                 || self.state.is_fullscreen()
                 || unsafe { IsIconic(self.hwnd) }.as_bool());
         self.state.fit_on_restore.set(defer);
