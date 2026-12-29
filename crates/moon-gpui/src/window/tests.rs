@@ -19,7 +19,7 @@ use crate::{
     InputHandler, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Pixels,
     PlatformInput, PlatformInputHandler, Point, PolychromeSprite, Render, ScrollDelta,
     ScrollWheelEvent, Size, StatefulInteractiveElement as _, Styled as _, TestAppContext, TileId,
-    TouchPhase, UTF16Selection, Window, div, gpu_canvas, point, px, size,
+    TouchPhase, UTF16Selection, Window, WindowControlArea, div, gpu_canvas, point, px, size,
 };
 
 /// A view that invalidates once from prepaint or paint after its first stable frame.
@@ -185,6 +185,93 @@ fn mid_draw_model_notification_reaches_its_cached_observer() {
         })
         .unwrap();
     }
+}
+
+/// A row of caption controls with an optional cached row before its own controls.
+struct CaptionRow {
+    child: Option<crate::AnyView>,
+    areas: &'static [WindowControlArea],
+}
+
+impl Render for CaptionRow {
+    /// Lay out each control in a separate 20-pixel square for point hit testing.
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex().children(self.child.clone()).children(
+            self.areas
+                .iter()
+                .map(|&area| div().size(px(20.)).window_control_area(area)),
+        )
+    }
+}
+
+/// Dropping the cached paint range disables the caption. Copying the whole frame also
+/// retains a removed sibling's control or leaves stale buttons after the header goes away.
+#[test]
+fn cached_caption_controls_survive_replay_and_leave_with_the_view() {
+    use WindowControlArea::{Close, Drag, Max, Min};
+
+    let mut app = TestAppContext::single();
+    let handle = app.add_window(|_, cx| {
+        let cached = |row, width| {
+            crate::AnyView::from(row)
+                .cached(crate::StyleRefinement::default().w(px(width)).h(px(20.)))
+        };
+        let buttons = cx.new(|_| CaptionRow {
+            child: None,
+            areas: &[Min, Max, Close],
+        });
+        let header = cx.new(|_| CaptionRow {
+            child: Some(cached(buttons, 60.)),
+            areas: &[Drag],
+        });
+        CaptionRow {
+            child: Some(cached(header, 80.)),
+            areas: &[Drag],
+        }
+    });
+    app.update_window(handle.into(), |root, window, cx| {
+        let root = root.downcast::<CaptionRow>().unwrap();
+        window.refresh();
+        let mut original = Vec::new();
+        for frame in 0..3 {
+            window.draw(cx).clear();
+            let rendered = &window.rendered_frame;
+            for (x, expected) in [
+                (10., Some(Min)),
+                (30., Some(Max)),
+                (50., Some(Close)),
+                (70., Some(Drag)),
+                (110., None),
+            ] {
+                let hits = rendered.hit_test(point(px(x), px(10.)));
+                let area = rendered
+                    .window_control_hitboxes
+                    .iter()
+                    .find_map(|(area, hitbox)| hits.ids.contains(&hitbox.id).then_some(*area));
+                assert_eq!(area, expected, "frame {frame}, x = {x}");
+            }
+            let controls = rendered
+                .window_control_hitboxes
+                .iter()
+                .map(|(area, hitbox)| (*area, hitbox.id))
+                .collect::<Vec<_>>();
+            if frame == 0 {
+                assert_eq!(controls.len(), 5);
+                original.extend_from_slice(&controls[..4]);
+                root.update(cx, |row, _| row.areas = &[]);
+            } else {
+                assert_eq!(
+                    controls, original,
+                    "replay must preserve order and hitbox IDs"
+                );
+            }
+        }
+
+        root.update(cx, |row, _| row.child = None);
+        window.draw(cx).clear();
+        assert!(window.rendered_frame.window_control_hitboxes.is_empty());
+    })
+    .unwrap();
 }
 
 /// A root view that draws nothing; the window's own state is what these tests read.
