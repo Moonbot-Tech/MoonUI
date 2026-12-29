@@ -14,7 +14,7 @@ use crate::{
     resizable::{PANEL_MIN_SIZE, resize_handle},
 };
 
-use super::{DockArea, DockItem, PanelView, TabPanel};
+use super::{DockArea, DockItem, Panel, PanelView, TabPanel};
 
 #[derive(Clone)]
 struct ResizePanel;
@@ -183,6 +183,7 @@ impl Dock {
         }
     }
 
+    /// Subscribes `dock_area` to the events of every container in `panel`, a split's items first.
     fn subscribe_panel_events(
         dock_area: WeakEntity<DockArea>,
         panel: &DockItem,
@@ -191,42 +192,39 @@ impl Dock {
     ) {
         match panel {
             DockItem::Tabs { view, .. } => {
-                window.defer(cx, {
-                    let view = view.clone();
-                    move |window, cx| {
-                        _ = dock_area.update(cx, |this, cx| {
-                            this.subscribe_panel(&view, window, cx);
-                        });
-                    }
-                });
+                Self::defer_subscribe_panel(dock_area, view, window, cx);
             }
             DockItem::Split { items, view, .. } => {
                 for item in items {
                     Self::subscribe_panel_events(dock_area.clone(), item, window, cx);
                 }
-                window.defer(cx, {
-                    let view = view.clone();
-                    move |window, cx| {
-                        _ = dock_area.update(cx, |this, cx| {
-                            this.subscribe_panel(&view, window, cx);
-                        });
-                    }
-                });
+                Self::defer_subscribe_panel(dock_area, view, window, cx);
             }
             DockItem::Tiles { view, .. } => {
-                window.defer(cx, {
-                    let view = view.clone();
-                    move |window, cx| {
-                        _ = dock_area.update(cx, |this, cx| {
-                            this.subscribe_panel(&view, window, cx);
-                        });
-                    }
-                });
+                Self::defer_subscribe_panel(dock_area, view, window, cx);
             }
             DockItem::Panel { .. } => {
                 // Not supported
             }
         }
+    }
+
+    /// Subscribes `dock_area` to the events of `view` once the current update ends.
+    ///
+    /// The dock area is usually the entity being updated while its dock is built, so subscribing
+    /// at once would borrow it twice. A dock area dropped by then is ignored.
+    fn defer_subscribe_panel<P: Panel>(
+        dock_area: WeakEntity<DockArea>,
+        view: &Entity<P>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = view.clone();
+        window.defer(cx, move |window, cx| {
+            _ = dock_area.update(cx, |this, cx| {
+                this.subscribe_panel(&view, window, cx);
+            });
+        });
     }
 
     pub fn set_panel(&mut self, panel: DockItem, _: &mut Window, cx: &mut Context<Self>) {
