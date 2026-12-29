@@ -4,12 +4,12 @@
 // recursively expand into itself.
 use super::{
     MIN_COLUMN_WIDTH, MoonDataCell, MoonDataRow, MoonDataTable, MoonDataTableColumn,
-    MoonDataTableWidthPolicy, is_select_all_shortcut,
+    MoonDataTableState, MoonDataTableWidthPolicy, is_select_all_shortcut,
 };
 use crate::moon::{
     MOON_SCROLLBAR_TRACK, MoonPalette, MoonRect, MoonScrollbarVisibility, MoonTheme,
 };
-use gpui::{Modifiers, div};
+use gpui::{AppContext as _, Modifiers, MouseButton, VisualTestContext, div, point, px};
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 
@@ -23,32 +23,101 @@ fn widths(columns: &[MoonDataTableColumn]) -> Vec<f32> {
     columns.iter().map(|c| c.width).collect()
 }
 
-/// Catches scaling user-sized columns in `data_table.rs:MoonDataTable::auto_width_columns`, which
-/// would overwrite a user's manual width in a wide viewport.
+/// Exercise layout at unit scale without a gutter and return the render copies.
+fn layout(
+    mut columns: Vec<MoonDataTableColumn>,
+    available: f32,
+    policy: MoonDataTableWidthPolicy,
+) -> Vec<MoonDataTableColumn> {
+    super::column_layout::auto_width_columns(&mut columns, available, policy, f32::round);
+    columns
+}
+
+/// Catches excluding every saved column from growth and leaving a gap after a window resize.
+#[test]
+fn saved_widths_fill_only_the_visible_viewport_without_changing_preferences() {
+    let mut state = MoonDataTableState::new();
+    for (key, width) in [("a", 380.0), ("b", 760.0), ("c", 380.0), ("hidden", 500.0)] {
+        state.set_column_width(key, width);
+    }
+    let saved = state.column_widths.clone();
+    for policy in [
+        MoonDataTableWidthPolicy::Preserve,
+        MoonDataTableWidthPolicy::Fit,
+    ] {
+        let render = |viewport, columns| {
+            widths(&layout(
+                MoonDataTable::ordered_columns(columns, &state),
+                viewport,
+                policy,
+            ))
+        };
+        let visible = || vec![col("a", 50.0), col("b", 50.0), col("c", 50.0)];
+        assert_eq!(render(1640.0, visible()), [410.0, 820.0, 410.0]);
+        let narrow = match policy {
+            MoonDataTableWidthPolicy::Preserve => [380.0, 760.0, 380.0],
+            MoonDataTableWidthPolicy::Fit => [300.0, 600.0, 300.0],
+        };
+        assert_eq!(render(1200.0, visible()), narrow);
+        assert_eq!(render(1640.0, visible()), [410.0, 820.0, 410.0]);
+        let mut columns = visible();
+        columns[2].no_grow = true;
+        assert_eq!(render(1640.0, columns), [420.0, 840.0, 380.0]);
+        assert_eq!(render(1640.0, vec![col("c", 50.0).no_grow()]), [380.0]);
+    }
+    assert_eq!(state.column_widths, saved);
+}
+
+/// Catches accumulating rounding error across many equal saved widths, or enlarging
+/// those widths when a single visible column still has its automatic size.
+#[test]
+fn ten_columns_close_the_last_pixel_and_prefer_an_untouched_column() {
+    let mut state = MoonDataTableState::new();
+    let columns = (0..10)
+        .map(|i| col(&i.to_string(), 100.0))
+        .collect::<Vec<_>>();
+    for i in 0..9 {
+        state.set_column_width(i.to_string(), 150.0);
+    }
+    let render = |state: &MoonDataTableState| {
+        widths(&layout(
+            MoonDataTable::ordered_columns(columns.clone(), state),
+            1504.0,
+            MoonDataTableWidthPolicy::Preserve,
+        ))
+    };
+    let mut expected = vec![150.0; 9];
+    expected.push(154.0);
+    assert_eq!(render(&state), expected);
+    state.set_column_width("9", 150.0);
+    let filled = render(&state);
+    assert_eq!(filled.iter().sum::<f32>(), 1504.0);
+    assert!(filled.iter().all(|w| (150.0..=151.0).contains(w)));
+}
+
+/// Catches growing saved columns while an untouched column can still take all the space.
 #[test]
 fn auto_width_upscale_path_unchanged() {
     // In a wide viewport, untouched columns stretch while a user-sized column keeps its width.
     let mut fixed = col("a", 100.0);
     fixed.user_sized = true;
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![fixed, col("b", 100.0)],
         500.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![100.0, 400.0]);
 }
 
 /// Catches skipping narrow-viewport scaling in
-/// `data_table.rs:MoonDataTable::auto_width_columns`, which would hide columns beyond the visible
+/// `column_layout::auto_width_columns`, which would hide columns beyond the visible
 /// table width.
 #[test]
 fn auto_width_downscale_fits_narrow_viewport() {
     // In a narrow viewport, widths shrink to the available total without disappearing.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 200.0), col("b", 200.0), col("c", 200.0)],
         300.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     let sum: f32 = widths(&out).iter().sum();
@@ -57,30 +126,28 @@ fn auto_width_downscale_fits_narrow_viewport() {
 }
 
 /// Catches removing the minimum-width water fill from
-/// `data_table.rs:MoonDataTable::auto_width_columns`, which would collapse small columns below
+/// `column_layout::auto_width_columns`, which would collapse small columns below
 /// their usable width.
 #[test]
 fn auto_width_downscale_respects_min_floor_water_fill() {
     // With 500 + 50 in 400 pixels, b pins at 40 and a takes the remainder.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 500.0), col("b", 50.0)],
         400.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![360.0, MIN_COLUMN_WIDTH]);
 }
 
 /// Catches shrinking below `MIN_COLUMN_WIDTH` in
-/// `data_table.rs:MoonDataTable::auto_width_columns`, which would make columns unreadable instead
+/// `column_layout::auto_width_columns`, which would make columns unreadable instead
 /// of preserving scrollable overflow.
 #[test]
 fn auto_width_downscale_all_at_min_keeps_overflow() {
     // When even the minimums do not fit, every column stays at 40 and the remainder scrolls.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 300.0), col("b", 300.0), col("c", 300.0)],
         100.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(
@@ -95,10 +162,9 @@ fn auto_width_downscale_all_at_min_keeps_overflow() {
 #[test]
 fn auto_width_downscale_respects_a_column_min_width() {
     // 300 + 300 in 400: a plain halving would give 200/200; b pins at its 260 instead.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 300.0), col("b", 300.0).min_width(260.0)],
         400.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![140.0, 260.0]);
@@ -108,10 +174,9 @@ fn auto_width_downscale_respects_a_column_min_width() {
 /// minimum (not the shared 40) and the remainder scrolls.
 #[test]
 fn auto_width_downscale_keeps_each_min_width_when_minimums_overflow() {
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 300.0).min_width(120.0), col("b", 300.0)],
         100.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![120.0, MIN_COLUMN_WIDTH]);
@@ -121,26 +186,24 @@ fn auto_width_downscale_keeps_each_min_width_when_minimums_overflow() {
 /// under the shared floor changes nothing.
 #[test]
 fn auto_width_min_width_never_raises_a_fitting_width() {
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![
             col("a", 80.0).min_width(200.0),
             col("b", 100.0).min_width(10.0),
         ],
         180.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![80.0, 100.0]);
 }
 
-/// Catches sizing an unmeasured viewport in `data_table.rs:MoonDataTable::auto_width_columns`,
+/// Catches sizing an unmeasured viewport in `column_layout::auto_width_columns`,
 /// which would collapse columns on the first frame.
 #[test]
 fn auto_width_unmeasured_viewport_keeps_base_widths() {
     // On the first frame the viewport is still zero, so base widths must remain untouched.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 200.0), col("b", 120.0)],
-        0.0,
         0.0,
         MoonDataTableWidthPolicy::Fit,
     );
@@ -148,17 +211,16 @@ fn auto_width_unmeasured_viewport_keeps_base_widths() {
 }
 
 /// Catches omitting `no_grow` from the fixed-width set in
-/// `data_table.rs:MoonDataTable::auto_width_columns`, which would stretch a deliberately fixed
+/// `column_layout::auto_width_columns`, which would stretch a deliberately fixed
 /// column in a wide viewport.
 #[test]
 fn auto_width_no_grow_column_keeps_base_width_while_others_stretch() {
     // At 600 pixels, no_grow joins the fixed set and the remaining columns become 250/100/250.
     // The complete vector distinguishes every filter failure, including layouts where all three
     // columns still appear to have grown.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 100.0), col("b", 100.0).no_grow(), col("c", 100.0)],
         600.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     assert_eq!(widths(&out), vec![250.0, 100.0, 250.0]);
@@ -167,16 +229,15 @@ fn auto_width_no_grow_column_keeps_base_width_while_others_stretch() {
 }
 
 /// Catches exempting `no_grow` columns from the shrink path in
-/// `data_table.rs:MoonDataTable::auto_width_columns`, which would push the table tail into
+/// `column_layout::auto_width_columns`, which would push the table tail into
 /// unnecessary horizontal overflow.
 #[test]
 fn auto_width_no_grow_column_still_shrinks_on_narrow_viewport() {
     // `no_grow` means "do not stretch", not "hold this width at any cost". The sibling wide
     // viewport test proves that the flag also participates in sizing.
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 200.0), col("b", 200.0).no_grow()],
         200.0,
-        0.0,
         MoonDataTableWidthPolicy::Fit,
     );
     let sum: f32 = widths(&out).iter().sum();
@@ -203,10 +264,9 @@ fn no_grow_and_fill_are_mutually_exclusive() {
 /// would compress Report columns and leave no horizontal overflow for the scrollbar to navigate.
 #[test]
 fn preserve_width_policy_keeps_overflowing_declared_widths() {
-    let out = MoonDataTable::auto_width_columns(
+    let out = layout(
         vec![col("a", 240.0), col("b", 180.0), col("c", 120.0)],
         300.0,
-        0.0,
         MoonDataTableWidthPolicy::Preserve,
     );
 
@@ -598,6 +658,225 @@ fn settle(visual: &mut gpui::VisualTestContext) {
     for _ in 0..4 {
         visual.update(|window, _| window.refresh());
         visual.run_until_parked();
+    }
+}
+
+/// Render a row and its dividers so the probes see the actual header and body layout.
+struct ResizeHarness {
+    state: gpui::Entity<MoonDataTableState>,
+    policy: MoonDataTableWidthPolicy,
+}
+
+impl gpui::Render for ResizeHarness {
+    /// Give the last column flex sizing to catch flex reclaiming space during a drag.
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        MoonDataTable::new("probe", 1, |_, _, _| {
+            MoonDataRow::new(["A", "B", "C", "D"].map(MoonDataCell::text))
+        })
+        .bounds(MoonRect::new(0.0, 0.0, 480.0, 120.0))
+        .columns([
+            col("a", 120.0),
+            col("b", 120.0),
+            col("c", 60.0),
+            col("d", 60.0).fill(),
+        ])
+        .state(&self.state)
+        .width_policy(self.policy)
+    }
+}
+
+/// Open a table with optional saved widths and wait for its viewport measurement.
+fn resize_table(
+    cx: &mut gpui::TestAppContext,
+    policy: MoonDataTableWidthPolicy,
+    saved: &[f32],
+) -> (VisualTestContext, gpui::Entity<MoonDataTableState>) {
+    let state = cx.new(|_| {
+        let mut state = MoonDataTableState::new();
+        for (key, width) in ["a", "b", "c", "d"].into_iter().zip(saved) {
+            state.set_column_width(key, *width);
+        }
+        state
+    });
+    let window = cx.add_window(|_, _| ResizeHarness {
+        state: state.clone(),
+        policy,
+    });
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle(&mut visual);
+    (visual, state)
+}
+
+/// Read the four body edges independently of the resize handles driving the gesture.
+fn edges(visual: &mut VisualTestContext) -> [f32; 4] {
+    [
+        "moon-table-cell-0-0",
+        "moon-table-cell-0-1",
+        "moon-table-cell-0-2",
+        "moon-table-cell-0-3",
+    ]
+    .map(|name| f32::from(visual.debug_bounds(name).expect("visible cell").right()))
+}
+
+/// Drag the grabbed point on a divider through each offset and check for a release jump.
+fn drag_divider(
+    visual: &mut VisualTestContext,
+    strip: &'static str,
+    moves: impl IntoIterator<Item = (f32, [f32; 4])>,
+) {
+    let start = visual.debug_bounds(strip).unwrap().center();
+    visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    let mut position = start;
+    for (dx, expected) in moves {
+        position.x = start.x + px(dx);
+        visual.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+        settle(visual);
+        assert_eq!(edges(visual), expected, "{strip} at {dx}");
+        assert_eq!(visual.debug_bounds(strip).unwrap().center().x, position.x);
+    }
+    let before = edges(visual);
+    visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    settle(visual);
+    assert_eq!(edges(visual), before);
+}
+
+/// Catches re-scaling the prefix, compounding the tail on reversal, and reusing stale saved
+/// widths on the next press. The right edge must stay filled at every pointer position.
+#[gpui::test]
+fn saved_divider_tracks_every_move_and_the_next_press(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, _) = resize_table(
+            cx,
+            MoonDataTableWidthPolicy::Preserve,
+            &[120.0, 120.0, 60.0, 60.0],
+        );
+        let steps = (1..=10).chain([0, 10]).map(|step| {
+            let dx = -8.0 * step as f32;
+            (dx, [160.0, 320.0 + dx, 400.0 + dx / 2.0, 480.0])
+        });
+        drag_divider(&mut visual, "probe:resize:b", steps);
+        drag_divider(
+            &mut visual,
+            "probe:resize:c",
+            [(-1.0, [160.0, 240.0, 359.0, 480.0])],
+        );
+    }
+}
+
+/// Catches a first resize that freezes the tail instead of distributing the released width.
+#[gpui::test]
+fn first_divider_drag_grows_only_the_tail(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, _) = resize_table(cx, MoonDataTableWidthPolicy::Fit, &[]);
+        drag_divider(
+            &mut visual,
+            "probe:resize:a",
+            [
+                (-40.0, [120.0, 300.0, 390.0, 480.0]),
+                (-80.0, [80.0, 280.0, 380.0, 480.0]),
+            ],
+        );
+        // The two right columns share a one-pixel deficit on GPUI's 2x test display.
+        drag_divider(
+            &mut visual,
+            "probe:resize:b",
+            [(1.0, [80.0, 281.0, 380.5, 480.0])],
+        );
+    }
+}
+
+/// Catches a flex handle snapping back before release, or staying short afterwards.
+#[gpui::test]
+fn last_divider_shares_space_only_after_release(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_table(cx, MoonDataTableWidthPolicy::Preserve, &[]);
+        let mut pointer = visual.debug_bounds("probe:resize:d").unwrap().center();
+        visual.simulate_mouse_down(pointer, MouseButton::Left, Modifiers::none());
+        pointer.x -= px(30.0);
+        visual.simulate_mouse_move(pointer, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [160.0, 320.0, 400.0, 450.0]);
+        visual.simulate_mouse_up(pointer, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        // 160:160:80:50 in 480 logical pixels, snapped to half-pixel edges at 2x.
+        assert_eq!(edges(&mut visual), [170.5, 341.5, 426.5, 480.0]);
+        assert_eq!(cx.read(|cx| state.read(cx).column_widths["d"]), 53.5);
+    }
+}
+
+/// Catches using unscrolled coordinates or shrinking the tail in Preserve mode.
+#[gpui::test]
+fn scrolled_drag_pushes_the_tail_and_keeps_the_scroll_offset(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_table(
+            cx,
+            MoonDataTableWidthPolicy::Preserve,
+            &[180.0, 180.0, 120.0, 120.0],
+        );
+        let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+        scroll.set_offset(point(px(-60.0), px(0.0)));
+        settle(&mut visual);
+        drag_divider(
+            &mut visual,
+            "probe:resize:b",
+            [(20.0, [120.0, 320.0, 440.0, 560.0])],
+        );
+        assert_eq!(scroll.offset().x, px(-60.0));
+    }
+}
+
+/// Catches a resize press swallowing plain or Shift double-click, leaving saved widths stuck.
+#[gpui::test]
+fn divider_double_click_resets_one_or_all_widths(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_table(
+            cx,
+            MoonDataTableWidthPolicy::Preserve,
+            &[140.0, 140.0, 70.0, 70.0],
+        );
+        for (shift, expected) in [
+            (false, [140.0, 340.0, 410.0, 480.0]),
+            (true, [160.0, 320.0, 400.0, 480.0]),
+        ] {
+            let position = visual.debug_bounds("probe:resize:b").unwrap().center();
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::none()
+            };
+            visual.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers,
+                click_count: 2,
+                first_mouse: false,
+            });
+            visual.simulate_event(gpui::MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers,
+                click_count: 2,
+            });
+            settle(&mut visual);
+            assert_eq!(edges(&mut visual), expected);
+            assert_eq!(
+                cx.read(|cx| state.read(cx).column_widths.len()),
+                if shift { 0 } else { 3 }
+            );
+        }
     }
 }
 

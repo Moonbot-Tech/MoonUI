@@ -51,53 +51,55 @@ pub(super) fn ordered_columns(
         .collect()
 }
 
-/// Compute render widths without mutating retained user widths.
-///
-/// Args:
-///     columns: Ordered columns carrying declared or retained widths.
-///     viewport_width: Measured horizontal viewport width.
-///     row_header_width: Width reserved for the optional row header.
-///     width_policy: Fit or preserve behavior for narrow viewports.
-///
-/// Returns:
-///     Render-only column copies with the selected sizing policy applied.
+/// Fit ordered render copies to the space after the row header or a dragged divider.
+/// `snap` rounds logical widths to the window's device pixels, as GPUI does for fixed lengths.
 pub(super) fn auto_width_columns(
-    mut columns: Vec<MoonDataTableColumn>,
-    viewport_width: f32,
-    row_header_width: f32,
+    columns: &mut [MoonDataTableColumn],
+    available: f32,
     width_policy: MoonDataTableWidthPolicy,
-) -> Vec<MoonDataTableColumn> {
-    let available = (viewport_width - row_header_width).max(0.0);
-    // Keep base widths on the first frame before the viewport canvas has measured itself.
+    snap: impl Fn(f32) -> f32,
+) {
+    // The viewport is unmeasured on the first frame.
     if available <= 0.0 {
-        return columns;
+        return;
     }
-    // User-sized and author-fixed columns keep their widths while untouched columns share
-    // extra space. When every column is fixed, no stretching is needed.
-    let is_pinned = |column: &MoonDataTableColumn| column.user_sized || column.no_grow;
+    let total: f32 = columns.iter().map(|column| column.width).sum();
+    if total > available {
+        if width_policy == MoonDataTableWidthPolicy::Fit {
+            downscale_columns_to_available(columns, available);
+        }
+        return;
+    }
+
+    // A resize retains every visible width. Fall back to those weights only once the
+    // last untouched, growable column is gone.
+    let untouched = columns.iter().any(|c| !c.no_grow && !c.user_sized);
+    let pinned = |c: &MoonDataTableColumn| c.no_grow || (untouched && c.user_sized);
     let fixed: f32 = columns
         .iter()
-        .filter(|column| is_pinned(column))
-        .map(|column| column.width)
+        .filter(|c| pinned(c))
+        .map(|c| snap(c.width))
         .sum();
-    let flex: f32 = columns
-        .iter()
-        .filter(|column| !is_pinned(column))
-        .map(|column| column.width)
-        .sum();
-    let remaining = (available - fixed).max(0.0);
-    if flex > 0.0 && remaining > flex {
-        let scale = remaining / flex;
-        for column in columns.iter_mut().filter(|column| !is_pinned(column)) {
-            column.width *= scale;
-            column.fill = false;
-        }
-    } else if fixed + flex > available && width_policy == MoonDataTableWidthPolicy::Fit {
-        // Fit mode scales render copies only; retained user widths remain unchanged and return
-        // when the viewport widens. Preserve mode leaves the excess to horizontal scrolling.
-        downscale_columns_to_available(&mut columns, available);
+    let weight: f32 = columns.iter().filter(|c| !pinned(c)).map(|c| c.width).sum();
+    if weight <= 0.0 {
+        return;
     }
-    columns
+
+    // Rounding each width independently can leave a strip or create a scrollbar. Round
+    // successive edges instead so the last growable column closes the remaining space.
+    let mut used = 0.0;
+    let mut edge = 0.0;
+    for column in columns {
+        column.fill = false;
+        if pinned(column) {
+            column.width = snap(column.width);
+            continue;
+        }
+        used += column.width;
+        let next = snap((available - fixed) * (used / weight));
+        column.width = next - edge;
+        edge = next;
+    }
 }
 
 /// Proportionally shrink render-only columns with a water-fill minimum.
