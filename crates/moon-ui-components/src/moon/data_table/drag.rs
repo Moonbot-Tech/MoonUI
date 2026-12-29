@@ -22,7 +22,10 @@ pub(super) struct ColumnResize {
 }
 
 impl ColumnResize {
-    /// Resize from the grabbed point, keeping the prefix fixed and fitting only the suffix.
+    /// Return the visible columns for pointer position `x` in the active `window`.
+    /// Keep the prefix fixed and apply `policy` to the remaining part of `available`.
+    ///
+    /// Panics if the pressed index is outside the snapshot that supplied the handle.
     fn widths(
         &self,
         x: Pixels,
@@ -42,29 +45,30 @@ impl ColumnResize {
         let requested = dragged.width + snap(f32::from(x - self.start_x));
         // Fit can only move as far as the remaining columns' minimums allow. Preserve
         // pushes them into scrollable overflow instead.
-        let width = match policy {
-            MoonDataTableWidthPolicy::Preserve => requested,
-            MoonDataTableWidthPolicy::Fit => {
-                let minimum: f32 = right.iter().map(MoonDataTableColumn::floor).sum();
-                requested.min(dragged.width.max(room - minimum))
+        let start = dragged.width;
+        dragged.width = requested.max(start.min(MIN_COLUMN_WIDTH));
+        if policy == MoonDataTableWidthPolicy::Fit && dragged.width > start {
+            // A previous drag may have put a column below its Fit minimum. A one-pixel
+            // nudge of its neighbour must never force it back up to that minimum.
+            let floors: Vec<_> = right.iter().map(|c| snap(c.floor()).min(c.width)).collect();
+            let limit = room - floors.iter().sum::<f32>();
+            dragged.width = dragged.width.min(start.max(limit));
+            let available = room - dragged.width;
+            if right.iter().map(|c| c.width).sum::<f32>() > available {
+                column_layout::downscale_columns_to_available(right, available, &floors, snap);
+                for column in right {
+                    column.width = snap(column.width);
+                }
             }
-        };
-        dragged.width = width.max(MIN_COLUMN_WIDTH);
-        column_layout::auto_width_columns(right, room - dragged.width, policy, snap);
-        // Fit can return fractional widths. Store the same pixel boundaries that
-        // the next press will see, even when two cells share an odd pixel.
-        let mut edge = 0.0;
-        for column in right {
-            let start = snap(edge);
-            edge += column.width;
-            column.width = snap(edge) - start;
+        } else {
+            column_layout::auto_width_columns(right, room - dragged.width, policy, snap);
         }
         columns
     }
 }
 
 impl MoonDataTableState {
-    /// Save visible widths together, leaving hidden column preferences untouched.
+    /// Save the rendered widths of `columns` together, leaving hidden preferences untouched.
     fn retain_widths(&mut self, columns: Vec<MoonDataTableColumn>) {
         for column in columns {
             self.column_widths
@@ -72,7 +76,7 @@ impl MoonDataTableState {
         }
     }
 
-    /// Restore normal growth after the last eligible divider was pulled inward.
+    /// Refill the `available` space in `window` after pulling the last eligible divider inward.
     /// Save the resulting widths so the next gesture starts from the same edges.
     fn end_resize(&mut self, available: f32, window: &Window) {
         if let Some(resize) = self.resize.take()
@@ -91,6 +95,7 @@ impl MoonDataTableState {
     }
 }
 
+/// Return an invisible listener that resizes `state` within `available` using `policy`.
 /// Listen across the window, including outside the thin handle. GPUI drag-and-drop
 /// starts after a movement threshold and misses the first move and one-pixel drags.
 pub(super) fn resize_events(
@@ -107,7 +112,12 @@ pub(super) fn resize_events(
                 window.set_window_cursor_style(gpui::CursorStyle::ResizeColumn);
             }
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.capture() || moved.read(cx).resize.is_none() {
+                if moved.read(cx).resize.is_none() {
+                    return;
+                }
+                if phase.bubble() {
+                    // The parent header also saw the press. Do not start a reorder.
+                    cx.stop_propagation();
                     return;
                 }
                 moved.update(cx, |state, cx| {
@@ -125,12 +135,21 @@ pub(super) fn resize_events(
                     cx.notify();
                 });
             });
+            let mut suppress_click = false;
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase.bubble() && suppress_click {
+                    // Capture has cleared GPUI's pending presses. Suppress the ensuing
+                    // click, including a double-click reset, only after an actual drag.
+                    cx.stop_propagation();
+                    return;
+                }
+                suppress_click = false;
                 if phase.capture()
                     && event.button == MouseButton::Left
                     && released.read(cx).resize.is_some()
                 {
                     released.update(cx, |state, cx| {
+                        suppress_click = state.resize.as_ref().is_some_and(|resize| resize.moved);
                         state.end_resize(available, window);
                         cx.notify();
                     });

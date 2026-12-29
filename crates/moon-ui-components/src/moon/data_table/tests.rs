@@ -95,6 +95,31 @@ fn ten_columns_close_the_last_pixel_and_prefer_an_untouched_column() {
     assert!(filled.iter().all(|w| (150.0..=151.0).contains(w)));
 }
 
+/// Catches a negative untouched width when saved columns round up on another display.
+#[test]
+fn rounding_saved_widths_cannot_consume_the_untouched_column() {
+    let mut fixed = col("fixed", 100.8);
+    fixed.user_sized = true;
+    let mut columns = vec![fixed; 20];
+    columns.push(col("last", 2.0));
+    let rendered = layout(columns, 2019.0, MoonDataTableWidthPolicy::Preserve);
+    assert_eq!(rendered[20].width, 2.0);
+}
+
+/// Catches a first drag inheriting several columns' worth of independent Fit rounding.
+#[test]
+fn fit_closes_the_device_pixel_gap_before_a_press() {
+    let rendered = layout(
+        vec![col("a", 110.0); 10],
+        1004.0,
+        MoonDataTableWidthPolicy::Fit,
+    );
+    assert_eq!(
+        rendered.iter().map(|c| c.width.round()).sum::<f32>(),
+        1004.0
+    );
+}
+
 /// Catches growing saved columns while an untouched column can still take all the space.
 #[test]
 fn auto_width_upscale_path_unchanged() {
@@ -680,7 +705,7 @@ impl gpui::Render for ResizeHarness {
         .bounds(MoonRect::new(0.0, 0.0, 480.0, 120.0))
         .columns([
             col("a", 120.0),
-            col("b", 120.0),
+            col("b", 120.0).min_width(120.0),
             col("c", 60.0),
             col("d", 60.0).fill(),
         ])
@@ -698,7 +723,7 @@ fn resize_table(
     let state = cx.new(|_| {
         let mut state = MoonDataTableState::new();
         for (key, width) in ["a", "b", "c", "d"].into_iter().zip(saved) {
-            state.set_column_width(key, *width);
+            state.column_widths.insert(key.to_owned(), *width);
         }
         state
     });
@@ -793,6 +818,35 @@ fn first_divider_drag_grows_only_the_tail(cx: &mut gpui::TestAppContext) {
     }
 }
 
+/// Catches Fit inflating a previously narrowed neighbour in response to a one-pixel drag.
+#[gpui::test]
+fn widening_respects_already_narrow_columns(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, _) = resize_table(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[160.0, 60.0, 130.0, 130.0],
+        );
+        drag_divider(
+            &mut visual,
+            "probe:resize:a",
+            [(1.0, [161.0, 221.0, 350.5, 480.0])],
+        );
+        let (mut visual, _) = resize_table(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[160.0, 28.0, 146.0, 146.0],
+        );
+        drag_divider(
+            &mut visual,
+            "probe:resize:b",
+            [(1.0, [160.0, 189.0, 334.5, 480.0])],
+        );
+    }
+}
+
 /// Catches a flex handle snapping back before release, or staying short afterwards.
 #[gpui::test]
 fn last_divider_shares_space_only_after_release(cx: &mut gpui::TestAppContext) {
@@ -872,11 +926,46 @@ fn divider_double_click_resets_one_or_all_widths(cx: &mut gpui::TestAppContext) 
             });
             settle(&mut visual);
             assert_eq!(edges(&mut visual), expected);
+            assert_eq!(cx.read(|cx| state.read(cx).selected_column), Some(1));
             assert_eq!(
                 cx.read(|cx| state.read(cx).column_widths.len()),
                 if shift { 0 } else { 3 }
             );
         }
+    }
+}
+
+/// Catches a drag on the second press of a double-click resetting the just-saved widths.
+#[gpui::test]
+fn second_press_drag_does_not_click_or_reset_the_header(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_table(cx, MoonDataTableWidthPolicy::Preserve, &[]);
+        let mut position = visual.debug_bounds("probe:resize:b").unwrap().center();
+        let modifiers = Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        };
+        visual.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+            first_mouse: false,
+        });
+        position.x -= px(20.0);
+        visual.simulate_mouse_move(position, MouseButton::Left, modifiers);
+        settle(&mut visual);
+        visual.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+        });
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [160.0, 300.0, 390.0, 480.0]);
+        assert_eq!(cx.read(|cx| state.read(cx).selected_column), None);
     }
 }
 

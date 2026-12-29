@@ -51,7 +51,8 @@ pub(super) fn ordered_columns(
         .collect()
 }
 
-/// Fit ordered render copies to the space after the row header or a dragged divider.
+/// Size the ordered render copies in `columns` to the space `available` after the row
+/// header or a dragged divider. Apply `width_policy` only when the columns overflow.
 /// `snap` rounds logical widths to the window's device pixels, as GPUI does for fixed lengths.
 pub(super) fn auto_width_columns(
     columns: &mut [MoonDataTableColumn],
@@ -66,7 +67,8 @@ pub(super) fn auto_width_columns(
     let total: f32 = columns.iter().map(|column| column.width).sum();
     if total > available {
         if width_policy == MoonDataTableWidthPolicy::Fit {
-            downscale_columns_to_available(columns, available);
+            let floors: Vec<_> = columns.iter().map(MoonDataTableColumn::floor).collect();
+            downscale_columns_to_available(columns, available, &floors, snap);
         }
         return;
     }
@@ -81,7 +83,9 @@ pub(super) fn auto_width_columns(
         .map(|c| snap(c.width))
         .sum();
     let weight: f32 = columns.iter().filter(|c| !pinned(c)).map(|c| c.width).sum();
-    if weight <= 0.0 {
+    // At a different display scale, rounding saved widths can consume all the spare
+    // space. Keep the remaining columns at their base widths instead of shrinking them.
+    if weight <= 0.0 || snap(available - fixed) < snap(weight) {
         return;
     }
 
@@ -104,22 +108,28 @@ pub(super) fn auto_width_columns(
 
 /// Proportionally shrink render-only columns with a water-fill minimum.
 ///
-/// Each column's minimum is [`MoonDataTableColumn::floor`]: [`super::MIN_COLUMN_WIDTH`], or the
-/// caller's [`MoonDataTableColumn::min_width`] when that is larger. Columns that would fall below
+/// Each minimum comes from [`MoonDataTableColumn::floor`], capped at the starting width
+/// while dragging a neighbour. Columns that would fall below
 /// their minimum pin there and redistribute the remaining deficit; if even all minimums overflow,
 /// the horizontal scroller owns the remainder.
 ///
 /// Args:
 ///     columns: Render-only columns to resize.
 ///     available: Width available after the optional row header.
-fn downscale_columns_to_available(columns: &mut [MoonDataTableColumn], available: f32) {
+///     floors: One minimum per column in display order.
+///     snap: The window's device-pixel rounding function.
+pub(super) fn downscale_columns_to_available(
+    columns: &mut [MoonDataTableColumn],
+    available: f32,
+    floors: &[f32],
+    snap: impl Fn(f32) -> f32,
+) {
     let n = columns.len();
     if n == 0 {
         return;
     }
-    let floors: Vec<f32> = columns.iter().map(MoonDataTableColumn::floor).collect();
     if available <= floors.iter().sum::<f32>() {
-        for (column, floor) in columns.iter_mut().zip(&floors) {
+        for (column, floor) in columns.iter_mut().zip(floors) {
             column.width = *floor;
             column.fill = false;
         }
@@ -148,7 +158,7 @@ fn downscale_columns_to_available(columns: &mut [MoonDataTableColumn], available
         }
         scale = ((available - pinned_sum) / flex_base).max(0.0);
         let mut changed = false;
-        for ((column, pin), floor) in columns.iter().zip(pinned.iter_mut()).zip(&floors) {
+        for ((column, pin), floor) in columns.iter().zip(pinned.iter_mut()).zip(floors) {
             if !*pin && column.width * scale < *floor {
                 *pin = true;
                 changed = true;
@@ -158,12 +168,23 @@ fn downscale_columns_to_available(columns: &mut [MoonDataTableColumn], available
             break;
         }
     }
-    for ((column, pin), floor) in columns.iter_mut().zip(&pinned).zip(&floors) {
+    for ((column, pin), floor) in columns.iter_mut().zip(&pinned).zip(floors) {
         column.width = if *pin {
             *floor
         } else {
             (column.width * scale).max(*floor)
         };
         column.fill = false;
+    }
+    // Preserve independently rounded Fit widths when they already close. Otherwise
+    // round edges now so the first move cannot shift the entire rounding error to the right.
+    let drawn: f32 = columns.iter().map(|c| snap(c.width)).sum();
+    if snap(drawn) != snap(available) {
+        let mut edge = 0.0;
+        for column in columns {
+            let start = snap(edge);
+            edge += column.width;
+            column.width = snap(edge) - start;
+        }
     }
 }

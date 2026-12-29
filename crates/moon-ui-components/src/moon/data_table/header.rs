@@ -331,7 +331,7 @@ pub(super) fn render_header(
                         }
                     })
                     .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                        // Keep the parent header's reorder gesture out of the resize strip.
+                        // Let a stationary press retain normal header focus and click handling.
                         state_for_resize.update(cx, |state, cx| {
                             state.resize = Some(ColumnResize {
                                 columns: columns.clone(),
@@ -341,7 +341,6 @@ pub(super) fn render_header(
                             });
                             cx.notify();
                         });
-                        cx.stop_propagation();
                     }),
             );
         }

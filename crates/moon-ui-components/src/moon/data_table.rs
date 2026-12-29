@@ -127,11 +127,12 @@ pub struct MoonDataTableColumn {
     ///
     /// `0.0` (the default) keeps the shared [`MIN_COLUMN_WIDTH`]. A caller that knows how wide its
     /// content is — the widest figure in a numeric column — sets it so a narrow viewport shrinks
-    /// the column toward that figure and stops there instead of cutting it. Only fit mode's
-    /// shrink reads it: while the columns fit, a declared or dragged width under it is drawn as
-    /// is, and once fit mode has to shrink, such a column is drawn AT the minimum, which can be
-    /// wider than its own width. A drag-resize is still clamped only at [`MIN_COLUMN_WIDTH`].
-    /// Preserve mode does not read it.
+    /// the column toward that figure and stops there instead of cutting it. Spare space can
+    /// still grow a narrower column proportionally. Fit may raise a column to its minimum
+    /// when the viewport shrinks. During a drag, Fit limits widening at the minimums of
+    /// the columns to the right, keeping already narrower columns at their current widths.
+    /// The dragged column itself can shrink to [`MIN_COLUMN_WIDTH`] or keep a smaller
+    /// starting width. Preserve ignores per-column minimums.
     pub min_width: f32,
     pub fill: bool,
     /// Exclude this column from growth even when every visible width is saved.
@@ -1506,7 +1507,6 @@ impl RenderOnce for MoonDataTable {
             .min_w(px(table_min_width))
             .w_full()
             .h_full()
-            .child(drag::resize_events(&state, available, width_policy))
             .child(header::render_header(
                 &id,
                 columns,
@@ -1523,6 +1523,8 @@ impl RenderOnce for MoonDataTable {
                 window,
                 cx,
             ))
+            // Register after the header to handle gesture events before its bubble listeners.
+            .child(drag::resize_events(&state, available, width_policy))
             .child(
                 div()
                     .absolute()
