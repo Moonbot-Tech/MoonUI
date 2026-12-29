@@ -1139,6 +1139,40 @@ fn drag_keeps_the_drawn_filler_when_the_caller_strips_its_width(cx: &mut gpui::T
     }
 }
 
+/// Catches using a restored width as the first drag's floor after a narrow
+/// viewport makes the caller raise its Fit minimum to the saved width.
+#[gpui::test]
+fn restored_overflow_can_shrink_on_the_first_press(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[110.0, 130.0, 110.0, 110.0],
+            400.0,
+            [
+                col("a", 110.0).min_width(110.0),
+                col("b", 110.0).min_width(100.0),
+                col("c", 110.0).min_width(110.0),
+                col("d", 110.0).min_width(110.0),
+            ],
+        );
+        update_probe(&mut visual, |probe| probe.columns[1].min_width = 130.0);
+        assert_eq!(edges(&mut visual), [110.0, 240.0, 350.0, 460.0]);
+        let start = visual.debug_bounds("probe:resize:b").unwrap().center();
+        visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let position = point(start.x - px(10.0), start.y);
+        visual.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+        let saved = cx.read(|cx| state.read(cx).column_widths["b"]);
+        assert_eq!(saved, 120.0);
+        update_probe(&mut visual, |probe| probe.columns[1].min_width = saved);
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [110.0, 230.0, 340.0, 450.0]);
+    }
+}
+
 /// Catches limiting a Fit divider to what the suffix can give, or refitting the
 /// whole table on release and losing the width the user just chose.
 #[gpui::test]

@@ -382,6 +382,8 @@ pub struct MoonDataTableState {
     pub right_clicked_cell: Option<(usize, usize)>,
     pub context_menu: Option<MoonDataTableContext>,
     resize: Option<drag::ColumnResize>,
+    /// Saved width and content floor before the caller learns the viewport.
+    restored_floors: HashMap<SharedString, (f32, f32)>,
     resize_overflow: Option<drag::ResizeOverflow>,
     width_edits: drag::WidthEdits,
     horizontal_scroll_handle: ScrollHandle,
@@ -405,6 +407,7 @@ impl MoonDataTableState {
             right_clicked_cell: None,
             context_menu: None,
             resize: None,
+            restored_floors: HashMap::new(),
             resize_overflow: None,
             width_edits: drag::WidthEdits::default(),
             horizontal_scroll_handle: ScrollHandle::default(),
@@ -1056,6 +1059,15 @@ impl RenderOnce for MoonDataTable {
         let columns = state
             .read(cx)
             .layout_columns(self.columns, available, width_policy, window);
+        // A scrolling caller can use the saved width as its Fit minimum once
+        // measured. Capture the original content floor for the first inward drag.
+        let restored_floors = (viewport_from_state == 0.0).then(|| {
+            columns
+                .iter()
+                .filter(|c| c.user_sized && c.width > c.floor())
+                .map(|c| (c.key.clone(), (c.width, c.min_width)))
+                .collect()
+        });
         // Permutation: displayed column position -> index of that column in the original
         // (render_row) order. Used to reorder each row's cells in lockstep with the header.
         let cell_perm: Rc<Vec<usize>> = Rc::new(
@@ -1587,6 +1599,9 @@ impl RenderOnce for MoonDataTable {
                             move |bounds, _, cx| {
                                 state.update(cx, |state, cx| {
                                     if state.set_viewport_width(f32::from(bounds.size.width)) {
+                                        if let Some(floors) = restored_floors {
+                                            state.restored_floors = floors;
+                                        }
                                         cx.notify();
                                     }
                                 });

@@ -214,6 +214,21 @@ impl MoonDataTableState {
         if snap(original) != snap(available) {
             column_layout::auto_width_columns(&mut columns, available, policy, snap);
         }
+        // Restore only the handle's inward travel, after Fit has sized the row.
+        if !self.restored_floors.is_empty()
+            && policy == MoonDataTableWidthPolicy::Fit
+            && columns.iter().map(|c| c.width).sum::<f32>() > available
+        {
+            for column in &mut columns {
+                if let Some(&(saved, minimum)) = self.restored_floors.get(&column.key)
+                    && column.user_sized
+                    && column.width == saved
+                    && column.min_width == saved
+                {
+                    column.min_width = minimum;
+                }
+            }
+        }
         columns
     }
 
@@ -228,6 +243,7 @@ impl MoonDataTableState {
         };
         let snap = |width| f32::from(window.pixel_snap(px(width)));
         self.width_edits = WidthEdits::default();
+        self.restored_floors.clear();
         self.resize_overflow = (snap(columns.iter().map(|c| c.width).sum()) > snap(available))
             .then(|| ResizeOverflow {
                 available,
