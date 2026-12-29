@@ -497,3 +497,6 @@ impl Element for DockElement {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
