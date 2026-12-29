@@ -1006,6 +1006,49 @@ fn width_edits_start_from_the_drawn_prefix_and_preserve_existing_scroll(
     }
 }
 
+/// Catches replacing one setter with the next, reintroducing a stored filler
+/// width, or replaying an absolute edit after the window has become too narrow.
+#[gpui::test]
+fn sequential_width_edits_share_the_same_filler_and_refit_on_resize(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        for policy in [
+            MoonDataTableWidthPolicy::Fit,
+            MoonDataTableWidthPolicy::Preserve,
+        ] {
+            let (mut visual, state) = resize_fixture(
+                cx,
+                policy,
+                &[80.0, 100.0, 60.0, 260.0],
+                500.0,
+                [
+                    col("a", 80.0),
+                    col("b", 100.0),
+                    col("c", 60.0),
+                    col("d", 60.0).fill(),
+                ],
+            );
+            assert_eq!(
+                set_width(&mut visual, &state, "b", 130.0),
+                [80.0, 210.0, 270.0, 500.0]
+            );
+            assert_eq!(
+                set_width(&mut visual, &state, "a", 90.0),
+                [90.0, 220.0, 280.0, 500.0]
+            );
+            update_probe(&mut visual, |probe| probe.viewport = 250.0);
+            let expected = match policy {
+                MoonDataTableWidthPolicy::Fit => [43.0, 105.0, 145.0, 250.0],
+                MoonDataTableWidthPolicy::Preserve => [90.0, 220.0, 280.0, 500.0],
+            };
+            assert_eq!(edges(&mut visual), expected);
+            update_probe(&mut visual, |probe| probe.viewport = 500.0);
+            assert_eq!(edges(&mut visual), [90.0, 220.0, 280.0, 500.0]);
+        }
+    }
+}
+
 /// Catches marking the entire suffix as saved before the first move, which would
 /// grow the saved filler even though its neighbour still has automatic width.
 #[gpui::test]
@@ -1140,11 +1183,21 @@ fn fit_divider_scrolls_past_the_right_hand_minimums(cx: &mut gpui::TestAppContex
         let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
         assert_eq!(scroll.max_offset().x, px(60.0));
         // A consumer can derive new minimums from the just-saved widths.
-        for minimum in [115.0, 100.0] {
+        for minimum in [115.0, 130.0] {
             update_probe(&mut visual, |probe| probe.columns[1].min_width = minimum);
             assert_eq!(edges(&mut visual), [110.0, 240.0, 350.0, 460.0]);
         }
-        drag_divider(&mut visual, strip, [(-30.0, [110.0, 210.0, 320.0, 430.0])]);
+        let start = visual.debug_bounds(strip).unwrap().center();
+        visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let position = point(start.x - px(30.0), start.y);
+        visual.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+        let saved = cx.read(|cx| state.read(cx).column_widths["b"]);
+        assert_eq!(saved, 100.0);
+        update_probe(&mut visual, |probe| probe.columns[1].min_width = saved);
+        assert_eq!(edges(&mut visual), [110.0, 210.0, 320.0, 430.0]);
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [110.0, 210.0, 320.0, 430.0]);
 
         let (mut visual, state) = resize_fixture(
             cx,

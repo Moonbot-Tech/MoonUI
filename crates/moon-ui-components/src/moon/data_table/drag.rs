@@ -76,25 +76,50 @@ fn resize_column(
     }
 }
 
-/// A manual edit takes precedence over ordinary Fit at the current viewport.
-pub(super) enum WidthEdit {
-    /// Intentional horizontal overflow, valid only for the layout just released.
-    Overflow {
-        available: f32,
-        widths: Vec<(SharedString, f32)>,
-    },
-    /// Reconstruct the layout before the edit so Fit uses the drawn prefix.
-    Set {
-        key: String,
-        width: f32,
-        previous: Option<f32>,
-    },
+/// A scroll range created by a drag, tied to the visible columns and available width.
+pub(super) struct ResizeOverflow {
+    available: f32,
+    /// The minimum at the press can differ from a minimum derived from the new width.
+    widths: Vec<(SharedString, f32, f32)>,
+}
+
+/// One caller edit. Retain the prior preference for fitting the initial row.
+struct WidthChange {
+    key: String,
+    previous: Option<f32>,
+    width: f32,
+}
+
+/// Caller edits since the last drag, at most one per column.
+#[derive(Default)]
+pub(super) struct WidthEdits {
+    viewport: f32,
+    changes: Vec<WidthChange>,
+}
+
+impl WidthEdits {
+    /// Record successive changes against the first preference for each key.
+    pub(super) fn set(&mut self, viewport: f32, key: String, previous: Option<f32>, width: f32) {
+        self.viewport = viewport;
+        if let Some(change) = self.changes.iter_mut().find(|c| c.key == key) {
+            if Some(change.width) != previous {
+                change.previous = previous;
+            }
+            change.width = width;
+        } else {
+            self.changes.push(WidthChange {
+                key,
+                previous,
+                width,
+            });
+        }
+    }
 }
 
 impl MoonDataTableState {
-    /// Return the ordered render columns for `source` in the available viewport
-    /// using the given policy and window's pixel grid without writing preferences.
-    /// Active gestures have already resolved their suffix from the press snapshot.
+    /// Return the ordered render columns for `source` in the available viewport.
+    /// Apply explicitly set widths to the same starting layout as a drag, then
+    /// refit the result if the window has changed size since the last edit.
     pub(super) fn layout_columns(
         &self,
         source: Vec<MoonDataTableColumn>,
@@ -102,26 +127,25 @@ impl MoonDataTableState {
         policy: MoonDataTableWidthPolicy,
         window: &Window,
     ) -> Vec<MoonDataTableColumn> {
-        let edit = match &self.width_edit {
-            Some(WidthEdit::Set {
-                key,
-                width,
-                previous,
-            }) if self.column_widths.get(key) == Some(width) => source
-                .iter()
-                .find(|c| c.key.as_ref() == key.as_str())
-                .map(|c| {
-                    (
-                        c.key.clone(),
-                        *width,
-                        previous.unwrap_or(c.width),
-                        previous.is_some() || c.user_sized,
-                    )
-                }),
-            _ => None,
-        };
-        let mut columns = column_layout::ordered_columns(source, self);
         let snap = |value| f32::from(window.pixel_snap(px(value)));
+        // Keep the declared width only when the first edit replaced an automatic size.
+        let changes = self
+            .width_edits
+            .changes
+            .iter()
+            .filter(|change| self.column_widths.get(&change.key) == Some(&change.width))
+            .filter_map(|change| {
+                let initial = source
+                    .iter()
+                    .find(|c| c.key.as_ref() == change.key.as_str())?;
+                Some((
+                    change,
+                    change.previous.unwrap_or(initial.width),
+                    change.previous.is_some() || initial.user_sized,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut columns = column_layout::ordered_columns(source, self);
         if let Some(drawn) = self.resize.as_ref().and_then(|r| r.drawn.as_ref())
             && columns
                 .iter()
@@ -137,34 +161,57 @@ impl MoonDataTableState {
             }
             return columns;
         }
-        if let Some(WidthEdit::Overflow {
-            available: room,
-            widths,
-        }) = &self.width_edit
-            && snap(*room) == snap(available)
-            && columns.len() == widths.len()
-            && columns.iter().zip(widths).all(|(c, (key, width))| {
-                c.user_sized && c.key == *key && c.width == *width && snap(c.floor()) <= c.width
-            })
-        {
-            return columns;
+
+        let mut edits = Vec::new();
+        if columns.last().is_some_and(|c| c.fill && !c.no_grow) {
+            for (change, previous, saved) in changes {
+                if let Some(index) = columns
+                    .iter()
+                    .position(|c| c.key.as_ref() == change.key.as_str())
+                {
+                    edits.push((index, change.width));
+                    columns[index].width = previous;
+                    columns[index].user_sized = saved;
+                }
+            }
         }
-        if let Some((key, width, previous, saved)) = edit
-            && columns.last().is_some_and(|c| c.fill && !c.no_grow)
-            && let Some(index) = columns.iter().position(|c| c.key == key)
+        let original = if edits.is_empty() {
+            available
+        } else {
+            available + (self.width_edits.viewport - self.viewport_width)
+        };
+        if let Some(overflow) = &self.resize_overflow
+            && snap(overflow.available) == snap(original)
+            && columns.len() == overflow.widths.len()
+            && columns
+                .iter()
+                .zip(&overflow.widths)
+                .all(|(c, (key, width, minimum))| {
+                    c.user_sized
+                        && c.key == *key
+                        && c.width == *width
+                        && (c.min_width == *minimum || snap(c.floor()) <= c.width)
+                })
         {
-            // Replaying the layout that preceded this setter preserves Fit rounding,
-            // untouched columns to the left, and any pre-existing scroll range.
-            columns[index].width = previous;
-            columns[index].user_sized = saved;
-            column_layout::auto_width_columns(&mut columns, available, policy, snap);
-            columns[index].user_sized = true;
-            resize_column(&mut columns, index, snap(width), available, policy, snap);
-            if index + 1 == columns.len() {
-                let prefix = columns[..index].iter().map(|c| snap(c.width)).sum::<f32>();
-                columns[index].width = columns[index].width.max(snap(available - prefix));
+            // Some callers raise the Fit minimum to the last saved width to keep
+            // scrollable columns open. Keep the original inward travel on a new press.
+            for (column, (_, width, minimum)) in columns.iter_mut().zip(&overflow.widths) {
+                if snap(column.min_width) == *width && *minimum < column.min_width {
+                    column.min_width = *minimum;
+                }
             }
         } else {
+            column_layout::auto_width_columns(&mut columns, original, policy, snap);
+        }
+        for (index, width) in edits {
+            columns[index].user_sized = true;
+            resize_column(&mut columns, index, snap(width), original, policy, snap);
+            if index + 1 == columns.len() {
+                let prefix = columns[..index].iter().map(|c| snap(c.width)).sum::<f32>();
+                columns[index].width = columns[index].width.max(snap(original - prefix));
+            }
+        }
+        if snap(original) != snap(available) {
             column_layout::auto_width_columns(&mut columns, available, policy, snap);
         }
         columns
@@ -180,12 +227,14 @@ impl MoonDataTableState {
             return;
         };
         let snap = |width| f32::from(window.pixel_snap(px(width)));
-        self.width_edit =
-            (snap(columns.iter().map(|c| c.width).sum()) > snap(available)).then(|| {
-                WidthEdit::Overflow {
-                    available,
-                    widths: columns.iter().map(|c| (c.key.clone(), c.width)).collect(),
-                }
+        self.width_edits = WidthEdits::default();
+        self.resize_overflow = (snap(columns.iter().map(|c| c.width).sum()) > snap(available))
+            .then(|| ResizeOverflow {
+                available,
+                widths: columns
+                    .iter()
+                    .map(|c| (c.key.clone(), c.width, c.min_width))
+                    .collect(),
             });
         if columns[resize.index + 1..].iter().all(|c| c.no_grow) {
             for column in &mut columns {

@@ -382,7 +382,8 @@ pub struct MoonDataTableState {
     pub right_clicked_cell: Option<(usize, usize)>,
     pub context_menu: Option<MoonDataTableContext>,
     resize: Option<drag::ColumnResize>,
-    width_edit: Option<drag::WidthEdit>,
+    resize_overflow: Option<drag::ResizeOverflow>,
+    width_edits: drag::WidthEdits,
     horizontal_scroll_handle: ScrollHandle,
     viewport_width: f32,
 }
@@ -404,7 +405,8 @@ impl MoonDataTableState {
             right_clicked_cell: None,
             context_menu: None,
             resize: None,
-            width_edit: None,
+            resize_overflow: None,
+            width_edits: drag::WidthEdits::default(),
             horizontal_scroll_handle: ScrollHandle::default(),
             viewport_width: 0.0,
         }
@@ -496,9 +498,7 @@ impl MoonDataTableState {
             return false;
         }
         self.viewport_width = width;
-        if matches!(self.width_edit, Some(drag::WidthEdit::Overflow { .. })) {
-            self.width_edit = None;
-        }
+        self.resize_overflow = None;
         true
     }
 
@@ -557,19 +557,7 @@ impl MoonDataTableState {
         let width = width.max(MIN_COLUMN_WIDTH);
         let prior = self.column_widths.insert(key.clone(), width);
         if self.viewport_width > 0.0 {
-            let previous = match &self.width_edit {
-                Some(drag::WidthEdit::Set {
-                    key: last,
-                    width,
-                    previous,
-                }) if *last == key && Some(*width) == prior => *previous,
-                _ => prior,
-            };
-            self.width_edit = Some(drag::WidthEdit::Set {
-                key,
-                width,
-                previous,
-            });
+            self.width_edits.set(self.viewport_width, key, prior, width);
         }
     }
 
