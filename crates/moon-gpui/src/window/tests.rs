@@ -187,8 +187,9 @@ fn mid_draw_model_notification_reaches_its_cached_observer() {
     }
 }
 
-/// A row of caption controls with an optional cached row before its own controls.
+/// A cached row can sit between two independently painted sets of controls.
 struct CaptionRow {
+    leading: Option<WindowControlArea>,
     child: Option<crate::AnyView>,
     areas: &'static [WindowControlArea],
 }
@@ -196,11 +197,23 @@ struct CaptionRow {
 impl Render for CaptionRow {
     /// Lay out each control in a separate 20-pixel square for point hit testing.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().flex().children(self.child.clone()).children(
-            self.areas
-                .iter()
-                .map(|&area| div().size(px(20.)).window_control_area(area)),
-        )
+        // Keep the cached row at the same origin when the leading control disappears.
+        let leading = self.leading.map(|area| {
+            div()
+                .absolute()
+                .left(px(120.))
+                .size(px(20.))
+                .window_control_area(area)
+        });
+        div()
+            .flex()
+            .children(leading)
+            .children(self.child.clone())
+            .children(
+                self.areas
+                    .iter()
+                    .map(|&area| div().size(px(20.)).window_control_area(area)),
+            )
     }
 }
 
@@ -217,14 +230,17 @@ fn cached_caption_controls_survive_replay_and_leave_with_the_view() {
                 .cached(crate::StyleRefinement::default().w(px(width)).h(px(20.)))
         };
         let buttons = cx.new(|_| CaptionRow {
+            leading: None,
             child: None,
             areas: &[Min, Max, Close],
         });
         let header = cx.new(|_| CaptionRow {
+            leading: None,
             child: Some(cached(buttons, 60.)),
             areas: &[Drag],
         });
         CaptionRow {
+            leading: Some(Close),
             child: Some(cached(header, 80.)),
             areas: &[Drag],
         }
@@ -242,6 +258,7 @@ fn cached_caption_controls_survive_replay_and_leave_with_the_view() {
                 (50., Some(Close)),
                 (70., Some(Drag)),
                 (110., None),
+                (130., (frame == 0).then_some(Close)),
             ] {
                 let hits = rendered.hit_test(point(px(x), px(10.)));
                 let area = rendered
@@ -256,9 +273,12 @@ fn cached_caption_controls_survive_replay_and_leave_with_the_view() {
                 .map(|(area, hitbox)| (*area, hitbox.id))
                 .collect::<Vec<_>>();
             if frame == 0 {
-                assert_eq!(controls.len(), 5);
-                original.extend_from_slice(&controls[..4]);
-                root.update(cx, |row, _| row.areas = &[]);
+                assert_eq!(controls.len(), 6);
+                original.extend_from_slice(&controls[1..5]);
+                root.update(cx, |row, _| {
+                    row.leading = None;
+                    row.areas = &[];
+                });
             } else {
                 assert_eq!(
                     controls, original,
