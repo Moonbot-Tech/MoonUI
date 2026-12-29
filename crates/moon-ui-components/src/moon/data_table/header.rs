@@ -11,10 +11,10 @@ use super::super::{
     tokens::{MoonPalette, rgba_from},
     tooltip::MoonTooltipView,
 };
-use super::drag::{MoonDataColumnDrag, MoonDataColumnResizeDrag};
+use super::drag::{ColumnResize, MoonDataColumnDrag};
 use super::{
-    MIN_COLUMN_WIDTH, MoonDataColumnHandler, MoonDataContextMenuBuilder, MoonDataTable,
-    MoonDataTableColumn, MoonDataTableContextTarget, MoonDataTableEvent, MoonDataTableState,
+    MoonDataColumnHandler, MoonDataContextMenuBuilder, MoonDataTable, MoonDataTableColumn,
+    MoonDataTableContextTarget, MoonDataTableEvent, MoonDataTableState,
 };
 
 /// Render the header using the resolved visual column order.
@@ -41,7 +41,7 @@ use super::{
 /// The complete header element.
 pub(super) fn render_header(
     id: &SharedString,
-    columns: &[MoonDataTableColumn],
+    columns: Vec<MoonDataTableColumn>,
     state: &Entity<MoonDataTableState>,
     height: f32,
     left_offset: f32,
@@ -58,6 +58,7 @@ pub(super) fn render_header(
     let p = MoonPalette::active(cx);
     let tokens = MoonTheme::active_tokens(cx);
     let state_id = state.entity_id();
+    let columns = Rc::new(columns);
     let mut header = div()
         .id(ElementId::from(SharedString::from(format!("{id}:header"))))
         .absolute()
@@ -160,23 +161,6 @@ pub(super) fn render_header(
                 })
             });
 
-        cell = cell.child(
-            canvas(
-                {
-                    let state = state.clone();
-                    let key_string = key_string.clone();
-                    move |bounds, _, cx| {
-                        state.update(cx, |state, _| {
-                            state.record_header_bounds(key_string.clone(), bounds);
-                        });
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full(),
-        );
-
         if sortable || column_selectable {
             let state = state.clone();
             let key = key.clone();
@@ -265,11 +249,8 @@ pub(super) fn render_header(
         }
 
         if resizable {
-            let drag = MoonDataColumnResizeDrag {
-                state_id,
-                key: key_string.clone(),
-            };
-            let state_for_move = state.clone();
+            let columns = columns.clone();
+            let state_for_resize = state.clone();
             let state_for_reset = state.clone();
             let reset_key = key_string.clone();
             let strip_id = SharedString::from(format!("{id}:resize:{key_string}"));
@@ -349,38 +330,18 @@ pub(super) fn render_header(
                             });
                         }
                     })
-                    .on_drag(drag, |drag, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.new(|_| drag.clone())
-                    })
-                    .on_drag_move(window.listener_for(
-                        &state_for_move,
-                        move |state, event: &DragMoveEvent<MoonDataColumnResizeDrag>, _, cx| {
-                            let drag = event.drag(cx);
-                            if drag.state_id != cx.entity_id() {
-                                return;
-                            }
-                            if let Some(bounds) = state.header_bounds(&drag.key) {
-                                // On the first resize, retain every column at its current
-                                // rendered width from `header_bounds`. All columns then count as
-                                // user-sized, so dragging one divider moves that column and the
-                                // columns to its right without shifting left-side columns.
-                                if state.column_widths.is_empty() {
-                                    for (key, width) in state.header_widths() {
-                                        state
-                                            .column_widths
-                                            .entry(key)
-                                            .or_insert(width.max(MIN_COLUMN_WIDTH));
-                                    }
-                                }
-                                let width = (f32::from(event.event.position.x)
-                                    - f32::from(bounds.origin.x))
-                                .max(MIN_COLUMN_WIDTH);
-                                state.set_column_width(drag.key.clone(), width);
-                                cx.notify();
-                            }
-                        },
-                    )),
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                        // Let a stationary press retain normal header focus and click handling.
+                        state_for_resize.update(cx, |state, cx| {
+                            state.resize = Some(ColumnResize {
+                                columns: columns.clone(),
+                                index: column_ix,
+                                start_x: event.position.x,
+                                moved: false,
+                            });
+                            cx.notify();
+                        });
+                    }),
             );
         }
 
