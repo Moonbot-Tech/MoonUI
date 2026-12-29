@@ -68,6 +68,43 @@ fn saved_widths_fill_only_the_visible_viewport_without_changing_preferences() {
     assert_eq!(state.column_widths, saved);
 }
 
+/// Catches treating a saved filler like an ordinary weight or letting a hidden filler
+/// prevent the remaining columns from reaching the edge.
+#[test]
+fn saved_fillers_share_only_after_untouched_columns() {
+    let mut state = MoonDataTableState::new();
+    for (key, width) in [("a", 100.0), ("b", 200.0), ("c", 300.0)] {
+        state.set_column_width(key, width);
+    }
+    let saved = state.column_widths.clone();
+    for policy in [
+        MoonDataTableWidthPolicy::Fit,
+        MoonDataTableWidthPolicy::Preserve,
+    ] {
+        let render = |columns| {
+            widths(&layout(
+                MoonDataTable::ordered_columns(columns, &state),
+                1000.0,
+                policy,
+            ))
+        };
+        let a = col("a", 50.0);
+        let b = col("b", 50.0);
+        let c = col("c", 50.0).fill();
+        assert_eq!(
+            render(vec![a.clone(), b.clone(), c.clone()]),
+            [100.0, 200.0, 700.0]
+        );
+        assert_eq!(render(vec![a.clone(), b.clone()]), [333.0, 667.0]);
+        assert_eq!(
+            render(vec![a.clone().fill(), b, c.clone()]),
+            [200.0, 200.0, 600.0]
+        );
+        assert_eq!(render(vec![a, col("new", 80.0), c]), [100.0, 600.0, 300.0]);
+    }
+    assert_eq!(state.column_widths, saved);
+}
+
 /// Catches accumulating rounding error across many equal saved widths, or enlarging
 /// those widths when a single visible column still has its automatic size.
 #[test]
@@ -278,7 +315,6 @@ fn auto_width_no_grow_column_still_shrinks_on_narrow_viewport() {
 /// `no_grow`, which would allow contradictory sizing instructions and unpredictable widths.
 #[test]
 fn no_grow_and_fill_are_mutually_exclusive() {
-    // `fill` renders as min_w + flex_1, so the last builder call must win in both directions.
     let a = col("a", 100.0).fill().no_grow();
     assert!(a.no_grow && !a.fill);
     let b = col("b", 100.0).no_grow().fill();
@@ -690,10 +726,12 @@ fn settle(visual: &mut gpui::VisualTestContext) {
 struct ResizeHarness {
     state: gpui::Entity<MoonDataTableState>,
     policy: MoonDataTableWidthPolicy,
+    viewport: f32,
+    columns: [MoonDataTableColumn; 4],
 }
 
 impl gpui::Render for ResizeHarness {
-    /// Give the last column flex sizing to catch flex reclaiming space during a drag.
+    /// Render a row with measurable edges under the configured dividers.
     fn render(
         &mut self,
         _: &mut gpui::Window,
@@ -702,23 +740,40 @@ impl gpui::Render for ResizeHarness {
         MoonDataTable::new("probe", 1, |_, _, _| {
             MoonDataRow::new(["A", "B", "C", "D"].map(MoonDataCell::text))
         })
-        .bounds(MoonRect::new(0.0, 0.0, 480.0, 120.0))
-        .columns([
-            col("a", 120.0),
-            col("b", 120.0).min_width(120.0),
-            col("c", 60.0),
-            col("d", 60.0).fill(),
-        ])
+        .bounds(MoonRect::new(0.0, 0.0, self.viewport, 120.0))
+        .columns(self.columns.clone())
         .state(&self.state)
         .width_policy(self.policy)
     }
 }
 
-/// Open a table with optional saved widths and wait for its viewport measurement.
+/// Open the proportional layout without a dedicated filler.
 fn resize_table(
     cx: &mut gpui::TestAppContext,
     policy: MoonDataTableWidthPolicy,
     saved: &[f32],
+) -> (VisualTestContext, gpui::Entity<MoonDataTableState>) {
+    resize_fixture(
+        cx,
+        policy,
+        saved,
+        480.0,
+        [
+            col("a", 120.0),
+            col("b", 120.0).min_width(120.0),
+            col("c", 60.0),
+            col("d", 60.0),
+        ],
+    )
+}
+
+/// Open a table with optional saved widths and wait for its viewport measurement.
+fn resize_fixture(
+    cx: &mut gpui::TestAppContext,
+    policy: MoonDataTableWidthPolicy,
+    saved: &[f32],
+    viewport: f32,
+    columns: [MoonDataTableColumn; 4],
 ) -> (VisualTestContext, gpui::Entity<MoonDataTableState>) {
     let state = cx.new(|_| {
         let mut state = MoonDataTableState::new();
@@ -730,6 +785,8 @@ fn resize_table(
     let window = cx.add_window(|_, _| ResizeHarness {
         state: state.clone(),
         policy,
+        viewport,
+        columns,
     });
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     settle(&mut visual);
@@ -767,6 +824,226 @@ fn drag_divider(
     visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
     settle(visual);
     assert_eq!(edges(visual), before);
+}
+
+/// Catches losing the fill declaration at mouse-down, splitting a drag with an
+/// ordinary neighbour or moving the prefix when the filler moves to the front.
+#[gpui::test]
+fn saved_filler_absorbs_divider_moves_in_both_directions(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        for policy in [
+            MoonDataTableWidthPolicy::Fit,
+            MoonDataTableWidthPolicy::Preserve,
+        ] {
+            let (mut visual, state) = resize_fixture(
+                cx,
+                policy,
+                &[80.0, 100.0, 60.0, 60.0],
+                500.0,
+                [
+                    col("a", 80.0),
+                    col("b", 100.0),
+                    col("c", 60.0),
+                    col("d", 60.0).fill(),
+                ],
+            );
+            drag_divider(
+                &mut visual,
+                "probe:resize:b",
+                [
+                    (-30.0, [80.0, 150.0, 210.0, 500.0]),
+                    (30.0, [80.0, 210.0, 270.0, 500.0]),
+                ],
+            );
+            drag_divider(
+                &mut visual,
+                "probe:resize:b",
+                [(-30.0, [80.0, 180.0, 240.0, 500.0])],
+            );
+            for dx in [-30.0, 30.0, 0.0] {
+                visual.update(|_, cx| {
+                    state.update(cx, |state, cx| {
+                        state.set_column_width("b", 100.0 + dx);
+                        cx.notify();
+                    })
+                });
+                settle(&mut visual);
+                assert_eq!(edges(&mut visual), [80.0, 180.0 + dx, 240.0 + dx, 500.0]);
+            }
+            visual.update(|_, cx| {
+                state.update(cx, |state, cx| {
+                    state.set_column_order(["d", "a", "b", "c"].map(Into::into));
+                    cx.notify();
+                })
+            });
+            settle(&mut visual);
+            drag_divider(
+                &mut visual,
+                "probe:resize:b",
+                [(-30.0, [260.0, 340.0, 410.0, 500.0])],
+            );
+        }
+    }
+}
+
+/// Catches marking the entire suffix as saved before the first move, which would
+/// grow the saved filler even though its neighbour still has automatic width.
+#[gpui::test]
+fn drag_prefers_the_untouched_neighbour_of_a_saved_filler(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[80.0, 100.0, 60.0, 60.0],
+            500.0,
+            [
+                col("a", 80.0),
+                col("b", 100.0),
+                col("c", 60.0),
+                col("d", 60.0).fill(),
+            ],
+        );
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.column_widths.remove("c");
+                cx.notify();
+            })
+        });
+        settle(&mut visual);
+        drag_divider(
+            &mut visual,
+            "probe:resize:b",
+            [
+                (-30.0, [80.0, 150.0, 440.0, 500.0]),
+                (-10.0, [80.0, 170.0, 440.0, 500.0]),
+            ],
+        );
+    }
+}
+
+/// Catches overriding a caller's temporary content floor or forgetting the
+/// drawn filler width when the caller clears its preference between moves.
+#[gpui::test]
+fn drag_keeps_the_drawn_filler_when_the_caller_strips_its_width(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[80.0, 100.0, 60.0, 60.0],
+            500.0,
+            [
+                col("a", 80.0),
+                col("b", 100.0).min_width(90.0),
+                col("c", 60.0),
+                col("d", 60.0).fill(),
+            ],
+        );
+        let mut pointer = visual.debug_bounds("probe:resize:b").unwrap().center();
+        visual.simulate_mouse_down(pointer, MouseButton::Left, Modifiers::none());
+        pointer.x -= px(30.0);
+        visual.simulate_mouse_move(pointer, MouseButton::Left, Modifiers::none());
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.column_widths.remove("d");
+                cx.notify();
+            })
+        });
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [80.0, 150.0, 210.0, 500.0]);
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.column_widths.insert("b".into(), 90.0);
+                cx.notify();
+            })
+        });
+        settle(&mut visual);
+        assert_eq!(
+            visual
+                .debug_bounds("moon-table-cell-0-1")
+                .unwrap()
+                .size
+                .width,
+            px(90.0)
+        );
+        visual.simulate_mouse_up(pointer, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [80.0, 170.0, 230.0, 500.0]);
+    }
+}
+
+/// Catches limiting a Fit divider to what the suffix can give, or refitting the
+/// whole table on release and losing the width the user just chose.
+#[gpui::test]
+fn fit_divider_scrolls_past_the_right_hand_minimums(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[150.0, 41.0, 150.0, 150.0],
+            400.0,
+            [
+                col("a", 150.0).min_width(110.0),
+                col("b", 150.0).min_width(100.0),
+                col("c", 150.0).min_width(110.0),
+                col("d", 150.0).min_width(110.0),
+            ],
+        );
+        assert_eq!(edges(&mut visual), [110.0, 210.0, 320.0, 430.0]);
+        let strip = "probe:resize:b";
+        let start = visual.debug_bounds(strip).unwrap().center();
+        visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let mut position = start;
+        for dx in [5.0_f32, 30.0, 60.0, -50.0, 30.0] {
+            position.x = start.x + px(dx);
+            visual.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+            settle(&mut visual);
+            let moved = dx.max(0.0);
+            assert_eq!(
+                edges(&mut visual),
+                [110.0, 210.0 + moved, 320.0 + moved, 430.0 + moved]
+            );
+            assert_eq!(
+                cx.read(|cx| state.read(cx).column_widths["b"]),
+                100.0 + moved
+            );
+        }
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [110.0, 240.0, 350.0, 460.0]);
+        let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+        assert_eq!(scroll.max_offset().x, px(60.0));
+        drag_divider(&mut visual, strip, [(-30.0, [110.0, 210.0, 320.0, 430.0])]);
+
+        let (mut visual, _) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[],
+            400.0,
+            [
+                col("a", 100.0),
+                col("b", 100.0),
+                col("c", 100.0).min_width(90.0),
+                col("d", 100.0).min_width(90.0),
+            ],
+        );
+        drag_divider(
+            &mut visual,
+            strip,
+            [
+                (30.0, [100.0, 230.0, 320.0, 410.0]),
+                (0.0, [100.0, 200.0, 300.0, 400.0]),
+                (30.0, [100.0, 230.0, 320.0, 410.0]),
+            ],
+        );
+    }
 }
 
 /// Catches re-scaling the prefix, compounding the tail on reversal, and reusing stale saved
@@ -847,24 +1124,36 @@ fn widening_respects_already_narrow_columns(cx: &mut gpui::TestAppContext) {
     }
 }
 
-/// Catches a flex handle snapping back before release, or staying short afterwards.
+/// Catches a last divider snapping back before release, or redistributing its slack
+/// to ordinary saved columns in the presence of a filler.
 #[gpui::test]
 fn last_divider_shares_space_only_after_release(cx: &mut gpui::TestAppContext) {
     cx.update(crate::init);
     for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
         cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
-        let (mut visual, state) = resize_table(cx, MoonDataTableWidthPolicy::Preserve, &[]);
-        let mut pointer = visual.debug_bounds("probe:resize:d").unwrap().center();
-        visual.simulate_mouse_down(pointer, MouseButton::Left, Modifiers::none());
-        pointer.x -= px(30.0);
-        visual.simulate_mouse_move(pointer, MouseButton::Left, Modifiers::none());
-        settle(&mut visual);
-        assert_eq!(edges(&mut visual), [160.0, 320.0, 400.0, 450.0]);
-        visual.simulate_mouse_up(pointer, MouseButton::Left, Modifiers::none());
-        settle(&mut visual);
-        // 160:160:80:50 in 480 logical pixels, snapped to half-pixel edges at 2x.
-        assert_eq!(edges(&mut visual), [170.5, 341.5, 426.5, 480.0]);
-        assert_eq!(cx.read(|cx| state.read(cx).column_widths["d"]), 53.5);
+        // Without a filler, 160:160:80:50 scales to half-pixel edges at 2x.
+        for (last, released, saved) in [
+            (col("d", 60.0), [170.5, 341.5, 426.5, 480.0], 53.5),
+            (col("d", 60.0).fill(), [160.0, 320.0, 400.0, 480.0], 80.0),
+        ] {
+            let (mut visual, state) = resize_fixture(
+                cx,
+                MoonDataTableWidthPolicy::Preserve,
+                &[],
+                480.0,
+                [col("a", 120.0), col("b", 120.0), col("c", 60.0), last],
+            );
+            let mut pointer = visual.debug_bounds("probe:resize:d").unwrap().center();
+            visual.simulate_mouse_down(pointer, MouseButton::Left, Modifiers::none());
+            pointer.x -= px(30.0);
+            visual.simulate_mouse_move(pointer, MouseButton::Left, Modifiers::none());
+            settle(&mut visual);
+            assert_eq!(edges(&mut visual), [160.0, 320.0, 400.0, 450.0]);
+            visual.simulate_mouse_up(pointer, MouseButton::Left, Modifiers::none());
+            settle(&mut visual);
+            assert_eq!(edges(&mut visual), released);
+            assert_eq!(cx.read(|cx| state.read(cx).column_widths["d"]), saved);
+        }
     }
 }
 

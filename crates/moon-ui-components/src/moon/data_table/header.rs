@@ -119,8 +119,9 @@ pub(super) fn render_header(
                 "{id}:header:{key_string}"
             ))))
             .relative()
-            .when(column.fill, |this| this.min_w(px(column.width)).flex_1())
-            .when(!column.fill, |this| this.w(px(column.width)).flex_none())
+            // The snapshot keeps the fill declaration. Layout has already divided the space.
+            .w(px(column.width))
+            .flex_none()
             .h_full()
             .flex()
             .items_center()
@@ -337,7 +338,7 @@ pub(super) fn render_header(
                                 columns: columns.clone(),
                                 index: column_ix,
                                 start_x: event.position.x,
-                                moved: false,
+                                drawn: None,
                             });
                             cx.notify();
                         });
