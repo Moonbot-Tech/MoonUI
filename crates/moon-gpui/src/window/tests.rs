@@ -1,4 +1,4 @@
-//! Content-zoom contracts for `window.rs`.
+//! Window geometry, content zoom and rendering contracts for `window.rs`.
 //!
 //! Browser-style page zoom folds into the window's scale factor. These tests pin the places it
 //! must be honoured — geometry, pointer input and the deferred apply from a render — and the two
@@ -417,6 +417,167 @@ fn draw(app: &mut TestAppContext, any: AnyWindowHandle) {
         window.draw(cx).clear();
     })
     .unwrap();
+}
+
+/// A fit that centers or shrinks both axes would move a window away from its saved corner.
+#[test]
+fn min_size_fits_only_when_growth_is_needed() {
+    let work = Bounds::new(point(-1200, 40), size(1200, 800));
+    let current = Bounds::new(point(-450, 490), size(400, 300));
+    assert_eq!(
+        crate::fit_window_min_size(current, size(400, 250), work),
+        None
+    );
+    assert_eq!(
+        crate::fit_window_min_size(current, size(450, 250), work),
+        Some(Bounds::new(current.origin, size(450, 300)))
+    );
+    assert_eq!(
+        crate::fit_window_min_size(current, size(600, 500), work),
+        Some(Bounds::new(point(-600, 340), size(600, 500)))
+    );
+    assert_eq!(
+        crate::fit_window_min_size(current, size(2000, 2000), work),
+        Some(work)
+    );
+    let displaced = Bounds::new(point(-1100, 60), work.size);
+    assert_eq!(
+        crate::fit_window_min_size(displaced, size(2000, 2000), work),
+        Some(work)
+    );
+    assert_eq!(
+        crate::fit_window_min_size(work, size(2000, 2000), work),
+        None
+    );
+}
+
+/// Catches using content zoom or caching device pixels when a user resizes on another display.
+#[test]
+fn min_size_survives_scale_changes_and_can_be_removed() {
+    let (mut app, any) = open_window(|_, _| EmptyView);
+    zoom(&mut app, any, 2.);
+    let platform = app.test_window(any);
+    let minimum = size(px(600.), px(400.));
+    let small = size(px(200.), px(150.));
+    platform.0.lock().scale_factor = 1.;
+    app.update_window(any, |_, window, cx| window.set_min_size(Some(minimum), cx))
+        .unwrap();
+    for scale in [1., 1.5, 2.] {
+        platform.0.lock().scale_factor = scale;
+        app.simulate_window_resize(any, small);
+        app.update_window(any, |_, window, _| {
+            assert_eq!(window.bounds().size, minimum);
+            assert_eq!(window.viewport_size(), size(px(300.), px(200.)));
+            assert_eq!(window.scale_factor(), scale * 2.);
+        })
+        .unwrap();
+    }
+    app.update_window(any, |_, window, cx| window.set_min_size(None, cx))
+        .unwrap();
+    app.simulate_window_resize(any, small);
+    assert_eq!(platform.0.lock().bounds.size, small);
+}
+
+/// Requests the same limit on every render, including the redraw caused by the first request.
+struct MinimumView;
+
+impl Render for MinimumView {
+    /// Applying growth synchronously here would re-enter the view before rendering finishes.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_min_size(Some(size(px(600.), px(400.))), cx);
+        div()
+    }
+}
+
+/// A separate move callback, or reapplying the limit from its observer, would duplicate events.
+#[test]
+fn min_size_from_render_moves_and_grows_once() {
+    let mut app = TestAppContext::single();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let any = app
+        .open_window(size(px(300.), px(200.)), {
+            let events = events.clone();
+            move |window, cx: &mut Context<MinimumView>| {
+                window
+                    .platform_window
+                    .as_test()
+                    .unwrap()
+                    .0
+                    .lock()
+                    .bounds
+                    .origin = point(px(1620.), px(880.));
+                cx.observe_window_bounds(window, move |_, window, cx| {
+                    events.borrow_mut().push(window.bounds());
+                    window.set_min_size(Some(size(px(600.), px(400.))), cx);
+                })
+                .detach();
+                MinimumView
+            }
+        })
+        .into();
+    draw(&mut app, any);
+    app.run_until_parked();
+    assert_eq!(
+        &*events.borrow(),
+        &[Bounds::new(
+            point(px(1320.), px(680.)),
+            size(px(600.), px(400.))
+        )]
+    );
+    assert_eq!(app.test_window(any).0.lock().min_size_updates, 1);
+}
+
+/// A new limit from a bounds observer must not borrow the observer again or lose its resize.
+#[test]
+fn min_size_changed_by_its_own_observer_settles() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let larger = size(px(800.), px(500.));
+    let (mut app, any) = open_window({
+        let events = events.clone();
+        move |window, cx: &mut Context<BoundsCounter>| {
+            cx.observe_window_bounds(window, move |_, window, cx| {
+                events.borrow_mut().push(window.bounds().size);
+                window.set_min_size(Some(larger), cx);
+            })
+            .detach();
+            BoundsCounter
+        }
+    });
+    let small = size(px(300.), px(200.));
+    app.simulate_window_resize(any, small);
+    app.run_until_parked();
+    assert_eq!(&*events.borrow(), &[small, larger]);
+    assert_eq!(app.test_window(any).0.lock().min_size_updates, 1);
+}
+
+/// Catches resizing special states or forgetting a deferred minimum when normal bounds return.
+#[test]
+fn min_size_waits_for_restore() {
+    for mode in 0..3 {
+        let (mut app, any) = open_window(|_, _| EmptyView);
+        let small = size(px(300.), px(200.));
+        app.simulate_window_resize(any, small);
+        app.update_window(any, |_, window, cx| {
+            match mode {
+                0 => window.toggle_fullscreen(),
+                1 => window.zoom_window(),
+                _ => window.minimize_window(),
+            }
+            window.set_min_size(Some(size(px(3000.), px(2000.))), cx);
+        })
+        .unwrap();
+        app.run_until_parked();
+        let platform = app.test_window(any);
+        assert_eq!(platform.0.lock().bounds.size, small);
+        app.update_window(any, |_, window, _| match mode {
+            0 => window.toggle_fullscreen(),
+            1 => window.zoom_window(),
+            _ => window.activate_window(),
+        })
+        .unwrap();
+        app.run_until_parked();
+        assert_eq!(platform.0.lock().bounds.size, size(px(1920.), px(1080.)));
+    }
 }
 
 /// Set the content zoom of `any` from outside a draw.

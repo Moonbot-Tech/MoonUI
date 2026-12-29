@@ -20,6 +20,22 @@ use windows::{
 use crate::*;
 use gpui::*;
 
+#[cfg(test)]
+mod tests;
+
+/// Convert logical client pixels at the current display scale. Windows already reports
+/// the frame in device pixels, so only the client dimensions are scaled.
+pub(crate) fn minimum_frame_size(
+    minimum: Size<Pixels>,
+    scale: f32,
+    frame: &WindowBorderOffset,
+) -> Size<i32> {
+    size(
+        (minimum.width.scale(scale).as_f32() as i32).saturating_add(frame.width_offset.get()),
+        (minimum.height.scale(scale).as_f32() as i32).saturating_add(frame.height_offset.get()),
+    )
+}
+
 pub(crate) const WM_GPUI_CURSOR_STYLE_CHANGED: u32 = WM_USER + 1;
 pub(crate) const WM_GPUI_CLOSE_ONE_WINDOW: u32 = WM_USER + 2;
 pub(crate) const WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD: u32 = WM_USER + 3;
@@ -158,22 +174,29 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    /// Use the same device-pixel limit for interactive tracking as for immediate growth.
     fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
-        let min_size = self.state.min_size?;
-        let scale_factor = self.state.scale_factor.get();
-        let boarder_offset = &self.state.border_offset;
+        // Let Windows restore the saved rectangle before fitting it against the work area.
+        if self.state.fit_on_restore.get() {
+            return None;
+        }
+        let mut minimum = self.state.min_track_size()?;
+        if self.state.runtime_minimum.get()
+            && let Some(work) = self.state.work_area()
+        {
+            minimum = minimum.min(&work.size);
+        }
 
         unsafe {
             let minmax_info = &mut *(lparam.0 as *mut MINMAXINFO);
-            minmax_info.ptMinTrackSize.x = min_size.width.scale(scale_factor).as_f32() as i32
-                + boarder_offset.width_offset.get();
-            minmax_info.ptMinTrackSize.y = min_size.height.scale(scale_factor).as_f32() as i32
-                + boarder_offset.height_offset.get();
+            minmax_info.ptMinTrackSize.x = minimum.width;
+            minmax_info.ptMinTrackSize.y = minimum.height;
         }
         Some(0)
     }
 
-    fn handle_size_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+    /// Update the drawable size and retry any growth deferred until a normal restore.
+    fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
@@ -208,6 +231,9 @@ impl WindowsWindowInner {
         }
 
         self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        if wparam.0 == SIZE_RESTORED as usize && self.state.fit_on_restore.take() {
+            self.request_minimum_fit();
+        }
         Some(0)
     }
 

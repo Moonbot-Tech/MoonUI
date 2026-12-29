@@ -69,6 +69,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_HIDDEN,
+        _NET_CURRENT_DESKTOP,
+        _NET_WORKAREA,
         _NET_WM_STATE_FOCUSED,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_ACTIVE_WINDOW,
@@ -314,6 +316,7 @@ pub struct X11WindowState {
     /// is a resize's, whose origin is not the window's, even when its size equals `bounds`.
     resized_in_batch: bool,
     bounds: Bounds<Pixels>,
+    runtime_minimum: Option<Size<Pixels>>,
     scale_factor: f32,
     renderer: WgpuRenderer,
     /// The monitor the window is on, as far as its last trusted position tells.
@@ -339,6 +342,11 @@ pub struct X11WindowState {
 }
 
 impl X11WindowState {
+    /// Only a normal window can accept an explicit growth request.
+    fn is_special(&self) -> bool {
+        self.hidden || self.fullscreen || (self.maximized_vertical && self.maximized_horizontal)
+    }
+
     fn is_transparent(&self) -> bool {
         self.background_appearance != WindowBackgroundAppearance::Opaque
     }
@@ -860,6 +868,7 @@ impl X11WindowState {
                 x_screen_index,
                 visual_id: visual.id,
                 bounds: logical_bounds,
+                runtime_minimum: None,
                 scale_factor,
                 renderer,
                 atoms: *atoms,
@@ -1157,6 +1166,7 @@ impl X11WindowStatePtr {
         Ok(())
     }
 
+    /// Read the window manager state and fit the normal rectangle on restore.
     fn set_wm_properties(
         &self,
         mut state: std::cell::RefMut<X11WindowState>,
@@ -1178,6 +1188,7 @@ impl X11WindowStatePtr {
             .chunks_exact(4)
             .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
 
+        let was_special = state.is_special();
         state.active = false;
         state.fullscreen = false;
         state.maximized_vertical = false;
@@ -1198,6 +1209,94 @@ impl X11WindowStatePtr {
             }
         }
 
+        if was_special && !state.is_special() && state.runtime_minimum.is_some() {
+            drop(state);
+            self.apply_minimum()?;
+        }
+        Ok(())
+    }
+
+    /// Intersect this monitor with the current desktop's EWMH work area, when published.
+    fn work_area(&self, state: &X11WindowState) -> Bounds<i32> {
+        let monitor = state
+            .display
+            .visible_bounds()
+            .to_device_pixels(state.scale_factor)
+            .map(|p| p.0);
+        let property = |atom, offset, count| {
+            self.xcb
+                .get_property(
+                    false,
+                    state.x_root_window,
+                    atom,
+                    xproto::AtomEnum::CARDINAL,
+                    offset,
+                    count,
+                )
+                .ok()?
+                .reply()
+                .ok()
+        };
+        let desktop = property(state.atoms._NET_CURRENT_DESKTOP, 0, 1)
+            .and_then(|reply| reply.value32()?.next())
+            .unwrap_or_default();
+        if let Some(reply) = property(state.atoms._NET_WORKAREA, desktop.saturating_mul(4), 4)
+            && let Some(mut values) = reply.value32()
+            && let (Some(x), Some(y), Some(w), Some(h)) =
+                (values.next(), values.next(), values.next(), values.next())
+        {
+            let work = Bounds::new(
+                gpui::point(x as i32, y as i32),
+                gpui::size(w as i32, h as i32),
+            );
+            let visible = monitor.intersect(&work);
+            if visible.size.width > 0 && visible.size.height > 0 {
+                return visible;
+            }
+        }
+        monitor
+    }
+
+    /// Publish device-pixel hints, preserving the GPU ceiling, then request one ConfigureNotify.
+    fn apply_minimum(&self) -> anyhow::Result<()> {
+        let state = self.state.borrow();
+        let mut hints = WmSizeHints::new();
+        let max = state.renderer.max_texture_size() as i32;
+        hints.max_size = Some((max, max));
+        let target = state.runtime_minimum.and_then(|minimum| {
+            let work = self.work_area(&state);
+            let minimum = minimum
+                .to_device_pixels(state.scale_factor)
+                .map(|v| v.0.clamp(0, max));
+            let hint = minimum.min(&work.size);
+            hints.min_size = Some((hint.width, hint.height));
+            if state.is_special() {
+                return None;
+            }
+            let current = self
+                .bounds_on_root(&state)
+                .to_device_pixels(state.scale_factor)
+                .map(|p| p.0);
+            gpui::fit_window_min_size(current, minimum, work)
+        });
+        check_reply(
+            || "X11 update of WM_NORMAL_HINTS failed",
+            hints.set_normal_hints(&*self.xcb, self.x_window),
+        )?;
+        if let Some(target) = target {
+            check_reply(
+                || "X11 minimum size adjustment failed",
+                self.xcb.configure_window(
+                    self.x_window,
+                    &xproto::ConfigureWindowAux::new()
+                        .x(target.origin.x)
+                        .y(target.origin.y)
+                        .width(target.size.width as u32)
+                        .height(target.size.height as u32),
+                ),
+            )?;
+        }
+        xcb_flush(&self.xcb);
         Ok(())
     }
 
@@ -1471,6 +1570,9 @@ impl X11WindowStatePtr {
             state.display.id() != before
         };
         if changed {
+            if self.state.borrow().runtime_minimum.is_some() {
+                self.apply_minimum().log_err();
+            }
             let mut callbacks = self.callbacks.borrow_mut();
             if let Some(ref mut fun) = callbacks.moved {
                 fun();
@@ -1523,8 +1625,11 @@ impl X11WindowStatePtr {
             if let Some(origin) = origin {
                 state.bounds.origin = origin;
             }
+            let previous_display = state.display.id();
             let pick_bounds = state.bounds;
             state.repick_display(pick_bounds);
+            let update_minimum =
+                state.runtime_minimum.is_some() && state.display.id() != previous_display;
 
             let gpu_size = render_extent(&extent?);
             let now = Instant::now();
@@ -1561,6 +1666,10 @@ impl X11WindowStatePtr {
                     Some(surface) => state.resize_diag.size_applied(now, server, surface),
                     None => state.resize_diag.size_deferred(now, server),
                 }
+            }
+            if update_minimum {
+                drop(state);
+                self.apply_minimum()?;
             }
             result
         };
@@ -1698,6 +1807,12 @@ impl PlatformWindow for X11Window {
         )
         .log_err();
         xcb_flush(&self.0.xcb);
+    }
+
+    /// Store the logical request so a monitor change can recompute the native limit.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        self.0.state.borrow_mut().runtime_minimum = minimum;
+        self.0.apply_minimum().log_err();
     }
 
     fn scale_factor(&self) -> f32 {

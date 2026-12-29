@@ -404,6 +404,10 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
             window_did_change_screen as extern "C" fn(&Object, Sel, id),
         );
         decl.add_method(
+            sel!(windowDidDeminiaturize:),
+            window_did_restore as extern "C" fn(&Object, Sel, id),
+        );
+        decl.add_method(
             sel!(windowWillMiniaturize:),
             window_will_miniaturize as extern "C" fn(&Object, Sel, id),
         );
@@ -524,6 +528,8 @@ struct MacWindowState {
     // Whether the next left-mouse click is also the focusing click.
     first_mouse: bool,
     fullscreen_restore_bounds: Bounds<Pixels>,
+    runtime_minimum: Option<Size<Pixels>>,
+    fit_on_restore: bool,
     move_tab_to_new_window_callback: Option<Box<dyn FnMut()>>,
     merge_all_windows_callback: Option<Box<dyn FnMut()>>,
     select_next_tab_callback: Option<Box<dyn FnMut()>>,
@@ -917,6 +923,8 @@ impl MacWindow {
                 external_files_dragged: false,
                 first_mouse: false,
                 fullscreen_restore_bounds: Bounds::default(),
+                runtime_minimum: None,
+                fit_on_restore: false,
                 move_tab_to_new_window_callback: None,
                 merge_all_windows_callback: None,
                 select_next_tab_callback: None,
@@ -1224,6 +1232,93 @@ fn if_window_not_closed(closed: Arc<AtomicBool>, f: impl FnOnce()) {
     }
 }
 
+/// Run outside the app borrow and the state lock. AppKit can call the delegate synchronously.
+fn request_minimum_fit(state: Arc<Mutex<MacWindowState>>) {
+    let executor = state.lock().foreground_executor.clone();
+    executor
+        .spawn(async move {
+            let mut lock = state.lock();
+            if lock.closed.load(Ordering::Acquire) {
+                return;
+            }
+            let window = lock.native_window;
+            let Some(minimum) = lock.runtime_minimum else {
+                lock.fit_on_restore = false;
+                drop(lock);
+                unsafe { window.setContentMinSize_(NSSize::new(0., 0.)) };
+                return;
+            };
+            let miniature: BOOL = unsafe { msg_send![window, isMiniaturized] };
+            let screen = unsafe { window.screen() };
+            if screen == nil || miniature == YES || lock.is_fullscreen() || lock.is_maximized() {
+                lock.fit_on_restore = true;
+                return;
+            }
+            lock.fit_on_restore = false;
+            let current = lock.bounds();
+            let content = lock.content_size();
+            let frame = size(
+                current.size.width - content.width,
+                current.size.height - content.height,
+            );
+            let screen_frame = unsafe { NSScreen::frame(screen) };
+            let visible = unsafe { screen.visibleFrame() };
+            let top = screen_frame.origin.y + screen_frame.size.height;
+            let work = Bounds::new(
+                point(
+                    px((visible.origin.x - screen_frame.origin.x) as f32),
+                    px((top - visible.origin.y - visible.size.height) as f32),
+                ),
+                size(
+                    px(visible.size.width as f32),
+                    px(visible.size.height as f32),
+                ),
+            );
+            let outer = size(minimum.width + frame.width, minimum.height + frame.height);
+            let minimum = minimum
+                .min(&size(
+                    work.size.width - frame.width,
+                    work.size.height - frame.height,
+                ))
+                .max(&Size::default());
+            let target = gpui::fit_window_min_size(current, outer, work);
+            // A combined setFrame can report both a move and a resize. Deliver one final resize.
+            let moved = lock.moved_callback.take();
+            let resize = lock.resize_callback.take();
+            drop(lock);
+            unsafe {
+                window.setContentMinSize_(NSSize::new(
+                    minimum.width.to_f64(),
+                    minimum.height.to_f64(),
+                ));
+                if let Some(target) = target {
+                    window.setFrame_display_(
+                        NSRect::new(
+                            NSPoint::new(
+                                screen_frame.origin.x + target.origin.x.to_f64(),
+                                top - target.bottom().to_f64(),
+                            ),
+                            NSSize::new(target.size.width.to_f64(), target.size.height.to_f64()),
+                        ),
+                        YES,
+                    );
+                }
+            }
+            let mut lock = state.lock();
+            lock.moved_callback = moved;
+            if let Some(mut resize) = resize {
+                let actual = lock.content_size();
+                let scale = lock.scale_factor();
+                drop(lock);
+                if actual != content || target.is_some() {
+                    resize(actual, scale);
+                }
+                state.lock().resize_callback = Some(resize);
+            }
+        })
+        .detach();
+}
+
 impl PlatformWindow for MacWindow {
     fn bounds(&self) -> Bounds<Pixels> {
         self.0.as_ref().lock().bounds()
@@ -1255,6 +1350,12 @@ impl PlatformWindow for MacWindow {
                 })
             })
             .detach();
+    }
+
+    /// Keep a logical content minimum across screen changes and normal restores.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        self.0.lock().runtime_minimum = minimum;
+        request_minimum_fit(self.0.clone());
     }
 
     fn merge_all_windows(&self) {
@@ -2468,9 +2569,21 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
     }
 }
 
+/// A resize may restore a zoomed window whose content limit was changed while zoomed.
 extern "C" fn window_did_resize(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     window_state.as_ref().lock().move_traffic_light();
+    if window_state.lock().fit_on_restore {
+        request_minimum_fit(window_state);
+    }
+}
+
+/// Recheck the normal frame after leaving the Dock.
+extern "C" fn window_did_restore(this: &Object, _: Sel, _: id) {
+    let state = unsafe { get_window_state(this) };
+    if state.lock().fit_on_restore {
+        request_minimum_fit(state);
+    }
 }
 
 extern "C" fn window_will_enter_fullscreen(this: &Object, _: Sel, _: id) {
@@ -2501,11 +2614,15 @@ extern "C" fn window_will_exit_fullscreen(this: &Object, _: Sel, _: id) {
     }
 }
 
+/// Restore the traffic light and any limit held back during full screen.
 extern "C" fn window_did_exit_fullscreen(this: &Object, _: Sel, _: id) {
     // SAFETY: This method is registered only on GPUI window classes, which initialize
     // WINDOW_STATE_IVAR with an Arc<Mutex<MacWindowState>> during window creation.
     let window_state = unsafe { get_window_state(this) };
     window_state.as_ref().lock().move_traffic_light();
+    if window_state.lock().fit_on_restore {
+        request_minimum_fit(window_state);
+    }
 }
 
 pub(crate) fn is_macos_version_at_least(version: NSOperatingSystemVersion) -> bool {
@@ -2564,6 +2681,7 @@ extern "C" fn window_will_miniaturize(this: &Object, _: Sel, _: id) {
     finish_child_drag(this as *const Object as id);
 }
 
+/// Refresh scale, ownership and any work-area cap on the new screen.
 extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
@@ -2572,6 +2690,9 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     drop(lock);
     unsafe { detach_child_window_on_foreign_screen(native_window) };
     update_window_scale_factor(&window_state);
+    if window_state.lock().runtime_minimum.is_some() {
+        request_minimum_fit(window_state);
+    }
 }
 
 /// Breaks the AppKit parent/child link of an owned floating window once it lands on a

@@ -52,7 +52,9 @@ impl std::ops::Deref for WindowsWindow {
 pub struct WindowsWindowState {
     pub origin: Cell<Point<Pixels>>,
     pub logical_size: Cell<Size<Pixels>>,
-    pub min_size: Option<Size<Pixels>>,
+    pub min_size: Cell<Option<Size<Pixels>>>,
+    pub runtime_minimum: Cell<bool>,
+    pub fit_on_restore: Cell<bool>,
     pub fullscreen_restore_bounds: Cell<Bounds<Pixels>>,
     pub border_offset: WindowBorderOffset,
     pub appearance: Cell<WindowAppearance>,
@@ -170,7 +172,9 @@ impl WindowsWindowState {
             clear_color: Cell::new(None),
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
-            min_size,
+            min_size: Cell::new(min_size),
+            runtime_minimum: Cell::new(false),
+            fit_on_restore: Cell::new(false),
             callbacks,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
@@ -202,6 +206,28 @@ impl WindowsWindowState {
 
     pub(crate) fn is_maximized(&self) -> bool {
         !self.is_fullscreen() && unsafe { IsZoomed(self.hwnd) }.as_bool()
+    }
+
+    /// Get the current monitor work area in the same device coordinates as GetWindowRect.
+    pub(crate) fn work_area(&self) -> Option<Bounds<i32>> {
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetMonitorInfoW(monitor, &mut info) }
+            .ok()
+            .log_err()?;
+        Some(rect_bounds(info.rcWork))
+    }
+
+    /// Convert the logical client minimum at the current DPI, including the native frame.
+    pub(crate) fn min_track_size(&self) -> Option<Size<i32>> {
+        Some(minimum_frame_size(
+            self.min_size.get()?,
+            self.scale_factor.get(),
+            &self.border_offset,
+        ))
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
@@ -285,6 +311,65 @@ impl WindowsWindowInner {
         }))
     }
 
+    /// Run outside the app borrow because SetWindowPos sends WM_SIZE and WM_MOVE inline.
+    pub(crate) fn request_minimum_fit(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.executor
+            .spawn(async move {
+                if let Some(window) = weak.upgrade() {
+                    window.fit_minimum();
+                }
+            })
+            .detach();
+    }
+
+    /// Grow and reposition in one native operation, then publish only the final geometry.
+    fn fit_minimum(&self) {
+        let state = &self.state;
+        if state.is_fullscreen() || state.is_maximized() || unsafe { IsIconic(self.hwnd) }.as_bool()
+        {
+            state.fit_on_restore.set(state.min_size.get().is_some());
+            return;
+        }
+        state.fit_on_restore.set(false);
+        let (Some(work), Some(minimum)) = (state.work_area(), state.min_track_size()) else {
+            return;
+        };
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut rect) }
+            .log_err()
+            .is_none()
+        {
+            return;
+        }
+        let Some(target) = fit_window_min_size(rect_bounds(rect), minimum, work) else {
+            return;
+        };
+        // Keep the message handlers updating the renderer and origin, but don't expose
+        // the intermediate rectangle between the two messages to GPUI.
+        let moved = state.callbacks.moved.take();
+        let resize = state.callbacks.resize.take();
+        let result = unsafe {
+            SetWindowPos(
+                self.hwnd,
+                None,
+                target.origin.x,
+                target.origin.y,
+                target.size.width,
+                target.size.height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+        state.callbacks.moved.set(moved);
+        if let Some(mut resize) = resize {
+            if result.log_err().is_some() {
+                resize(state.logical_size.get(), state.scale_factor.get());
+            }
+            state.callbacks.resize.set(Some(resize));
+        }
+    }
+
+    /// Toggle the native frame and finish a pending fit even if restore sends no WM_SIZE.
     fn toggle_fullscreen(self: &Rc<Self>) {
         let this = self.clone();
         self.executor
@@ -344,6 +429,9 @@ impl WindowsWindowInner {
                     )
                 }
                 .log_err();
+                if !this.state.is_fullscreen() && this.state.fit_on_restore.take() {
+                    this.request_minimum_fit();
+                }
             })
             .detach();
     }
@@ -660,6 +748,20 @@ impl PlatformWindow for WindowsWindow {
                 }
             })
             .detach();
+    }
+
+    /// Change tracking immediately. Geometry is applied outside the app's window update.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        self.state.min_size.set(minimum);
+        self.state.runtime_minimum.set(true);
+        let defer = minimum.is_some()
+            && (self.state.is_maximized()
+                || self.state.is_fullscreen()
+                || unsafe { IsIconic(self.hwnd) }.as_bool());
+        self.state.fit_on_restore.set(defer);
+        if minimum.is_some() && !defer {
+            self.0.request_minimum_fit();
+        }
     }
 
     fn scale_factor(&self) -> f32 {
@@ -1526,6 +1628,14 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
             .context("unable to register drag-drop event")?;
     }
     Ok(())
+}
+
+/// Express a Win32 desktop rectangle as an origin and extent, still in device pixels.
+fn rect_bounds(rect: RECT) -> Bounds<i32> {
+    Bounds::new(
+        point(rect.left, rect.top),
+        size(rect.right - rect.left, rect.bottom - rect.top),
+    )
 }
 
 fn calculate_window_rect(bounds: Bounds<DevicePixels>, border_offset: &WindowBorderOffset) -> RECT {

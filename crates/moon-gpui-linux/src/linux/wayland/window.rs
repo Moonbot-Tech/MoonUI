@@ -109,6 +109,9 @@ pub struct WaylandWindowState {
     globals: Globals,
     renderer: WgpuRenderer,
     bounds: Bounds<Pixels>,
+    runtime_minimum: Option<Size<Pixels>>,
+    configure_bounds: Option<Size<Pixels>>,
+    suspended: bool,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
@@ -385,6 +388,9 @@ impl WaylandWindowState {
             display: None,
             renderer,
             bounds: options.bounds,
+            runtime_minimum: None,
+            configure_bounds: None,
+            suspended: false,
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
@@ -440,6 +446,57 @@ impl WaylandWindowState {
         }
         self.display = current_output;
         scale
+    }
+
+    /// XDG limits are window geometry, excluding client shadows. Prefer the compositor's
+    /// work area to the entire output and never contradict the GPU maximum sent at creation.
+    fn minimum_geometry(&self) -> Size<Pixels> {
+        let max = px((self.renderer.max_texture_size() as f32 / self.scale.max(1.)).floor());
+        let mut limit = size(max, max);
+        if let Some(bounds) = self.configure_bounds {
+            limit = limit.min(&bounds);
+        } else if let Some((_, display)) = &self.display {
+            limit = limit.min(&display.bounds.to_pixels(self.scale).size);
+        }
+        self.runtime_minimum
+            .unwrap_or_default()
+            .min(&limit)
+            .max(&Size::default())
+    }
+
+    /// Send the current logical limit or the XDG reset value of zero on both axes.
+    fn publish_minimum(&self) {
+        if let Some(toplevel) = self.surface_state.toplevel() {
+            let min = self.minimum_geometry();
+            toplevel.set_min_size(f32::from(min.width) as i32, f32::from(min.height) as i32);
+        }
+    }
+
+    /// Grow the normal surface by the missing geometry, accounting for tiled edges.
+    fn fit_minimum(&self, current: Size<Pixels>) -> Size<Pixels> {
+        if self.runtime_minimum.is_none() || self.suspended || self.maximized || self.fullscreen {
+            return current;
+        }
+        let minimum = compute_outer_size(self.inset(), Some(self.minimum_geometry()), self.tiling)
+            .unwrap_or_default();
+        current.max(&minimum)
+    }
+
+    /// XDG geometry is surface-local. Leave placement to the compositor and omit shadows.
+    fn set_window_geometry(&self, size: Size<Pixels>) {
+        let geometry = inset_by_tiling(
+            Bounds::new(Point::default(), size),
+            self.inset(),
+            self.tiling,
+        )
+        .map(|v| f32::from(v) as i32)
+        .map_size(|v| v.max(1));
+        self.surface_state.set_geometry(
+            geometry.origin.x,
+            geometry.origin.y,
+            geometry.size.width,
+            geometry.size.height,
+        );
     }
 
     pub fn inset(&self) -> Pixels {
@@ -697,6 +754,7 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Apply compositor geometry, retaining the runtime minimum when normal bounds return.
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
             {
@@ -732,6 +790,10 @@ impl WaylandWindowStatePtr {
                         } else {
                             compute_outer_size(state.inset(), configure.size, state.tiling)
                         };
+                        if state.runtime_minimum.is_some() && !state.suspended {
+                            let normal = configure.size.unwrap_or(state.window_bounds.size);
+                            configure.size = Some(state.fit_minimum(normal));
+                        }
                         if let Some(size) = configure.size {
                             state.window_bounds = Bounds {
                                 origin: Point::default(),
@@ -748,20 +810,7 @@ impl WaylandWindowStatePtr {
             let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
 
-            let window_geometry = inset_by_tiling(
-                state.bounds.map_origin(|_| px(0.0)),
-                state.inset(),
-                state.tiling,
-            )
-            .map(|v| f32::from(v) as i32)
-            .map_size(|v| if v <= 0 { 1 } else { v });
-
-            state.surface_state.set_geometry(
-                window_geometry.origin.x,
-                window_geometry.origin.y,
-                window_geometry.size.width,
-                window_geometry.size.height,
-            );
+            state.set_window_geometry(state.bounds.size);
 
             let request_frame_callback = !state.acknowledged_first_configure;
             if request_frame_callback {
@@ -808,8 +857,18 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Track recommended geometry and visibility alongside configure state. Returns true on close.
     pub fn handle_toplevel_event(&self, event: xdg_toplevel::Event) -> bool {
         match event {
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let mut state = self.state.borrow_mut();
+                state.configure_bounds =
+                    (width > 0 && height > 0).then(|| size(px(width as f32), px(height as f32)));
+                if state.runtime_minimum.is_some() {
+                    state.publish_minimum();
+                }
+                false
+            }
             xdg_toplevel::Event::Configure {
                 width,
                 height,
@@ -827,6 +886,7 @@ impl WaylandWindowStatePtr {
                 let mut fullscreen = false;
                 let mut maximized = false;
                 let mut resizing = false;
+                let mut suspended = false;
 
                 for state in states {
                     match state {
@@ -837,6 +897,7 @@ impl WaylandWindowStatePtr {
                             fullscreen = true;
                         }
                         xdg_toplevel::State::Resizing => resizing = true,
+                        xdg_toplevel::State::Suspended => suspended = true,
                         xdg_toplevel::State::TiledTop => {
                             tiling.top = true;
                         }
@@ -860,6 +921,7 @@ impl WaylandWindowStatePtr {
                 }
 
                 let mut state = self.state.borrow_mut();
+                state.suspended = suspended;
                 state.in_progress_configure = Some(InProgressConfigure {
                     size,
                     fullscreen,
@@ -1136,8 +1198,13 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Focus can be the first restore signal on compositors without suspended state.
     pub fn set_focused(&self, focus: bool) {
         self.state.borrow_mut().active = focus;
+        if focus && self.state.borrow().suspended {
+            self.state.borrow_mut().suspended = false;
+            self.request_minimum_fit();
+        }
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1146,6 +1213,30 @@ impl WaylandWindowStatePtr {
         if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
             adapter.update_window_focus_state(focus);
         }
+    }
+
+    /// Recheck geometry after the current callback releases the app. A newer request,
+    /// maximize or fullscreen configure can supersede an earlier growth request.
+    fn request_minimum_fit(&self) {
+        let state = self.state.borrow();
+        if state.fit_minimum(state.bounds.size) == state.bounds.size {
+            return;
+        }
+        let window = self.clone();
+        state
+            .globals
+            .executor
+            .spawn(async move {
+                let mut state = window.state.borrow_mut();
+                let target = state.fit_minimum(state.bounds.size);
+                if target != state.bounds.size {
+                    state.window_bounds.size = target;
+                    state.set_window_geometry(target);
+                    drop(state);
+                    window.resize(target);
+                }
+            })
+            .detach();
     }
 
     pub fn set_hovered(&self, focus: bool) {
@@ -1255,36 +1346,27 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().bounds.size
     }
 
+    /// Request a new surface extent and resize the drawable outside the app borrow.
     fn resize(&mut self, size: Size<Pixels>) {
         let state = self.borrow();
         let state_ptr = self.0.clone();
-
-        // Keep window geometry consistent with configure handling. On Wayland, window geometry is
-        // surface-local: resizing should not attempt to translate the window; the compositor
-        // controls placement. We also account for client-side decoration insets and tiling.
-        let window_geometry = inset_by_tiling(
-            Bounds {
-                origin: Point::default(),
-                size,
-            },
-            state.inset(),
-            state.tiling,
-        )
-        .map(|v| f32::from(v) as i32)
-        .map_size(|v| if v <= 0 { 1 } else { v });
-
-        state.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
+        state.set_window_geometry(size);
 
         state
             .globals
             .executor
             .spawn(async move { state_ptr.resize(size) })
             .detach();
+    }
+
+    /// Commit the XDG hint even if no frame is due. Placement belongs to the compositor.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        let mut state = self.borrow_mut();
+        state.runtime_minimum = minimum;
+        state.publish_minimum();
+        state.surface.commit();
+        drop(state);
+        self.0.request_minimum_fit();
     }
 
     fn scale_factor(&self) -> f32 {
@@ -1404,9 +1486,12 @@ impl PlatformWindow for WaylandWindow {
             .is_some_and(|ctx| ctx.supports_dual_source_blending())
     }
 
+    /// XDG has no minimized event. Park growth until the compositor configures us again.
     fn minimize(&self) {
-        if let Some(toplevel) = self.borrow().surface_state.toplevel() {
+        let mut state = self.borrow_mut();
+        if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.set_minimized();
+            state.suspended = true;
         }
     }
 

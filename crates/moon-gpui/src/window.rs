@@ -1264,6 +1264,7 @@ pub struct Window {
     pub(crate) removed: bool,
     should_close: RefCell<Option<WindowCloseCallback>>,
     pub(crate) platform_window: Box<dyn PlatformWindow>,
+    min_size: Option<Size<Pixels>>,
     display_id: Option<DisplayId>,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Arc<WindowTextSystem>,
@@ -1919,6 +1920,7 @@ impl Window {
             removed: false,
             should_close: RefCell::new(None),
             platform_window,
+            min_size: window_min_size,
             display_id,
             sprite_atlas,
             text_system,
@@ -2655,6 +2657,32 @@ impl Window {
     /// [`Self::window_bounds`] restores unchanged under content zoom.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
+    }
+
+    /// Change the minimum for user resizing, or clear it with `None`. Like
+    /// [`WindowOptions::window_min_size`], this uses platform logical pixels before
+    /// [`Self::content_zoom`]. Repeating the current value does nothing.
+    ///
+    /// A smaller normal window grows to fit within its display's work area. Maximized,
+    /// full-screen and minimized windows wait until restored. On Wayland this requests
+    /// a larger surface and sets the minimum, but the compositor controls placement and
+    /// may override the size. Wayland also does not report minimization directly, so
+    /// growth waits for restoration when suspension or a minimize request is known.
+    /// Bounds observers run after the current update.
+    pub fn set_min_size(&mut self, minimum: Option<Size<Pixels>>, cx: &mut App) {
+        if self.min_size == minimum {
+            return;
+        }
+        self.min_size = minimum;
+        if self.invalidator.not_drawing() {
+            self.platform_window.set_min_size(minimum);
+        } else {
+            self.defer(cx, move |window, _| {
+                if window.min_size == minimum {
+                    window.platform_window.set_min_size(minimum);
+                }
+            });
+        }
     }
 
     /// Returns whether or not the window is currently fullscreen
