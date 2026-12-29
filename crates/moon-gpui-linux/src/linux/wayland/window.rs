@@ -433,9 +433,13 @@ impl WaylandWindowState {
         self.renderer.set_subpixel_layout(is_bgr);
     }
 
+    /// Retain the previous highest-density output only while the surface still occupies it.
     pub fn primary_output_scale(&mut self) -> i32 {
         let mut scale = 1;
-        let mut current_output = self.display.take();
+        let mut current_output = self
+            .display
+            .take()
+            .and_then(|(id, _)| self.outputs.get(&id).cloned().map(|output| (id, output)));
         for (id, output) in self.outputs.iter() {
             if let Some((_, output_data)) = &current_output {
                 if output.scale > output_data.scale {
@@ -456,7 +460,7 @@ impl WaylandWindowState {
         let max = px((self.renderer.max_texture_size() as f32 / self.scale.max(1.)).floor());
         let mut limit = size(max, max);
         if let Some((_, display)) = &self.display {
-            limit = limit.min(&display.bounds.to_pixels(self.scale).size);
+            limit = limit.min(&display.oriented_size.to_pixels(self.scale));
         }
         if let Some(bounds) = self.configure_bounds {
             if bounds.width > px(0.) {
@@ -1046,6 +1050,21 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Refresh the cached mode even when an output rotates without a surface leave/enter.
+    pub(super) fn update_output(&self, id: &ObjectId, output: &Output) {
+        let mut state = self.state.borrow_mut();
+        let Some(cached) = state.outputs.get_mut(id) else {
+            return;
+        };
+        *cached = output.clone();
+        state.primary_output_scale();
+        if state.runtime_minimum.is_some() {
+            drop(state);
+            self.request_minimum_fit();
+        }
+    }
+
+    /// Refresh the work-area cap on monitor transitions even at unchanged scale.
     #[allow(clippy::mutable_key_type)]
     pub fn handle_surface_event(
         &self,
@@ -1063,29 +1082,9 @@ impl WaylandWindowStatePtr {
                 };
 
                 state.outputs.insert(id, output.clone());
-
-                let scale = state.primary_output_scale();
-                state.update_subpixel_layout();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
             }
             wl_surface::Event::Leave { output } => {
                 state.outputs.remove(&output.id());
-
-                let scale = state.primary_output_scale();
-                state.update_subpixel_layout();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
             }
             wl_surface::Event::PreferredBufferScale { factor } => {
                 // We use `WpFractionalScale` instead to set the scale if it's available
@@ -1094,8 +1093,23 @@ impl WaylandWindowStatePtr {
                     drop(state);
                     self.rescale(factor as f32);
                 }
+                return;
             }
-            _ => {}
+            _ => return,
+        }
+        let scale = state.primary_output_scale();
+        state.update_subpixel_layout();
+        let refit = state.runtime_minimum.is_some() && state.display.is_some();
+        // Prefer the compositor's buffer scale when available.
+        if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+            state.surface.set_buffer_scale(scale);
+            drop(state);
+            self.set_size_and_scale(None, Some(scale as f32));
+        } else {
+            drop(state);
+        }
+        if refit {
+            self.request_minimum_fit();
         }
     }
 
@@ -1175,8 +1189,12 @@ impl WaylandWindowStatePtr {
         self.set_size_and_scale(Some(size), None);
     }
 
+    /// Recompute the output's logical extent at the preferred integer or fractional scale.
     pub fn rescale(&self, scale: f32) {
         self.set_size_and_scale(None, Some(scale));
+        if self.state.borrow().runtime_minimum.is_some() {
+            self.request_minimum_fit();
+        }
     }
 
     pub fn close(&self) {
