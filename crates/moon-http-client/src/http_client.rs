@@ -174,12 +174,12 @@ pub struct HttpClientWithProxy {
 impl HttpClientWithProxy {
     /// Returns a new [`HttpClientWithProxy`] that wraps `client` with the given proxy URL.
     ///
-    /// A scheme-less `proxy.example:3128` is read as an HTTP proxy, as [`read_proxy_from_env`]
-    /// reads it. When `proxy_url` is `None` or does not parse, the proxy comes from the
-    /// environment.
+    /// A scheme-less `proxy.example:3128` or `127.0.0.1:3128` is read as an HTTP proxy. When
+    /// `proxy_url` is `None`, empty or does not parse even as an HTTP proxy, the proxy comes from
+    /// the environment.
     pub fn new(client: Arc<dyn HttpClient>, proxy_url: Option<String>) -> Self {
         let proxy_url = proxy_url
-            .and_then(|proxy| parse_proxy_value(&proxy))
+            .and_then(|proxy| parse_proxy_argument(&proxy))
             .or_else(read_proxy_from_env);
 
         Self::new_url(client, proxy_url)
@@ -385,6 +385,22 @@ fn parse_proxy_value(value: &str) -> Option<Url> {
         return Some(with_scheme);
     }
     Some(url)
+}
+
+/// Parses a proxy passed by a caller. It reads `value` as [`parse_proxy_value`] does, and also
+/// retries a scheme-less value that fails to parse, such as `127.0.0.1:3128` (a URL scheme cannot
+/// start with a digit), with `http://` prepended, so the caller's proxy is not mistaken for a
+/// missing one. Returns `None` when the value is empty or the retry fails too.
+///
+/// The environment variables do not get this retry: `None` there leaves such a value to the HTTP
+/// client's own environment lookup, which never sees a caller's argument.
+fn parse_proxy_argument(value: &str) -> Option<Url> {
+    parse_proxy_value(value).or_else(|| {
+        if value.contains("://") {
+            return None;
+        }
+        format!("http://{value}").parse().ok()
+    })
 }
 
 pub fn read_no_proxy_from_env() -> Option<String> {
