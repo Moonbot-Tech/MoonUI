@@ -1,4 +1,4 @@
-//! Regression coverage for data-table column sizing and overlay ownership.
+//! Regression coverage for data-table sizing, scrolling and overlay ownership.
 
 // Do not use `super::*`: the glob would import the `gpui::test` macro, causing `#[test]` to
 // recursively expand into itself.
@@ -648,6 +648,290 @@ fn tables_without_a_drawn_horizontal_track_keep_rows_flush_in_both_themes(
     }
 }
 
+/// Record the source cell when GPUI builds its element, before clipping and paint.
+#[derive(gpui::IntoElement)]
+struct CountedCell {
+    key: &'static str,
+    built: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl gpui::RenderOnce for CountedCell {
+    /// Record the cell and give it content that can be hovered.
+    fn render(self, _: &mut gpui::Window, _: &mut gpui::App) -> impl gpui::IntoElement {
+        use gpui::Styled as _;
+        self.built.borrow_mut().push(self.key);
+        div().size_full()
+    }
+}
+
+/// A scrolled table with a gutter, a wider-than-viewport column and retained order.
+#[derive(Clone)]
+struct ScrolledTable {
+    state: gpui::Entity<MoonDataTableState>,
+    columns: Vec<MoonDataTableColumn>,
+    built: Rc<RefCell<Vec<&'static str>>>,
+    clicks: Rc<RefCell<Vec<(usize, usize)>>>,
+}
+
+impl gpui::Render for ScrolledTable {
+    /// Supply cells in source order so the displayed indices must survive permutation.
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        let built = self.built.clone();
+        let clicks = self.clicks.clone();
+        MoonDataTable::new("scrolled", 1, move |_, _, _| {
+            MoonDataRow::new(["a", "b", "c", "d"].map(|key| {
+                MoonDataCell::element(CountedCell {
+                    key,
+                    built: built.clone(),
+                })
+                .tooltip(key)
+            }))
+        })
+        .bounds(MoonRect::new(0.0, 0.0, 160.0, 120.0))
+        .row_header(true)
+        .row_header_width(20.0)
+        .columns(self.columns.clone())
+        .state(&self.state)
+        .width_policy(MoonDataTableWidthPolicy::Preserve)
+        .horizontal_scrollbar_visibility(MoonScrollbarVisibility::Always)
+        .cell_selectable(true)
+        .on_double_click_cell(move |row, col, _, _| clicks.borrow_mut().push((row, col)))
+    }
+}
+
+/// Open a table with one hidden key remaining in the saved column order.
+fn scrolled_fixture(cx: &mut gpui::TestAppContext) -> (VisualTestContext, ScrolledTable) {
+    let probe = ScrolledTable {
+        columns: vec![
+            col("a", 80.0),
+            col("b", 100.0),
+            col("c", 240.0),
+            col("d", 80.0).fill(),
+        ],
+        state: cx.new(|_| {
+            let mut state = MoonDataTableState::new();
+            state.set_column_order(["c", "hidden", "a", "d", "b"].map(Into::into));
+            state
+        }),
+        built: Rc::default(),
+        clicks: Rc::default(),
+    };
+    let window = cx.add_window(|_, _| probe.clone());
+    (VisualTestContext::from_window(window.into(), cx), probe)
+}
+
+/// Catches building clipped cells, losing the skipped width or using the previous
+/// offset before GPUI clamps a wheel overshoot. Each assertion sees one draw.
+#[gpui::test]
+fn scrolled_rows_build_only_intersecting_cells(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, probe) = scrolled_fixture(cx);
+        let built = &probe.built;
+        let state = &probe.state;
+        let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+        // After the 20px gutter, the four cells end at 260, 340, 420 and 520.
+        for (x, expected, selector, left) in [
+            (0., &["c"][..], "moon-table-cell-0-0", 20.),
+            (100., &["c"], "moon-table-cell-0-0", -80.),
+            (101., &["c", "a"], "moon-table-cell-0-1", 159.),
+            (260., &["a", "d"], "moon-table-cell-0-1", 0.),
+            (300., &["a", "d", "b"], "moon-table-cell-0-2", 40.),
+            (900., &["d", "b"], "moon-table-cell-0-3", 60.),
+        ] {
+            scroll.set_offset(point(px(-x), px(0.)));
+            built.borrow_mut().clear();
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            assert_eq!(built.borrow().as_slice(), expected, "scroll {x}");
+            assert_eq!(visual.debug_bounds(selector).unwrap().left(), px(left));
+        }
+    }
+}
+
+/// A 1.5-device-pixel border clips the table a half pixel inside its layout.
+struct BorderedTable(gpui::Entity<MoonDataTableState>);
+
+impl gpui::Render for BorderedTable {
+    /// Constrain a 100px table between two fractional mask edges at 2x.
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+
+        div().size_full().child(
+            div()
+                .w(px(101.))
+                .h(px(120.))
+                .border(px(0.75))
+                .border_color(rgba_from(MoonPalette::active(cx).border, 1.))
+                .overflow_hidden()
+                .child(
+                    MoonDataTable::new("bordered", 1, |_, _, _| {
+                        MoonDataRow::new(["A", "B", "C"].map(MoonDataCell::text))
+                    })
+                    .columns([col("a", 100.), col("b", 99.), col("c", 100.)])
+                    .width_policy(MoonDataTableWidthPolicy::Preserve)
+                    .state(&self.0),
+                ),
+        )
+    }
+}
+
+/// Catches rounding the distance to the clip to zero. GPUI paints the
+/// outermost device pixel at both ends of a fractional mask.
+#[gpui::test]
+fn scrolled_cells_keep_the_last_pixel_under_a_fractional_clip(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let state = cx.new(|_| MoonDataTableState::new());
+        let window = cx.add_window(|_, _| BorderedTable(state.clone()));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+        scroll.set_offset(point(px(-99.5), px(0.)));
+        settle(&mut visual);
+        // The layout spans 0.5..100.5, the mask 0.75..100.25.
+        assert_eq!(scroll.bounds().size.width, px(100.));
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-0").unwrap().right(),
+            px(1.)
+        );
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-2").unwrap().left(),
+            px(100.)
+        );
+    }
+}
+
+/// Catches stale order after a header drop and a stale horizontal offset
+/// when a caller hides every column and then restores them.
+#[gpui::test]
+fn scrolled_header_drag_reorders_only_the_exposed_cells(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, probe) = scrolled_fixture(cx);
+        let scroll = cx.read(|cx| probe.state.read(cx).horizontal_scroll_handle());
+        scroll.set_offset(point(px(-260.), px(0.)));
+        settle(&mut visual);
+        let modifiers = Modifiers::none();
+        let start = point(px(120.), px(10.));
+        let end = point(px(40.), px(10.));
+        visual.simulate_mouse_down(start, MouseButton::Left, modifiers);
+        visual.simulate_mouse_move(point(px(110.), px(10.)), MouseButton::Left, modifiers);
+        visual.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        visual.simulate_frame();
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-1").unwrap().left(),
+            px(0.)
+        );
+        visual.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        probe.built.borrow_mut().clear();
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(*probe.built.borrow(), ["d", "a"]);
+        let root = visual.update(|window, _| window.root::<ScrolledTable>().flatten().unwrap());
+        root.update(&mut visual, |table, cx| {
+            table.columns.clear();
+            cx.notify();
+        });
+        settle(&mut visual);
+        assert_eq!(scroll.offset().x, px(0.));
+        root.update(&mut visual, |table, cx| {
+            table.columns = probe.columns.clone();
+            cx.notify();
+        });
+        settle(&mut visual);
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-0").unwrap().left(),
+            px(20.)
+        );
+    }
+}
+
+/// Catches rebasing the first scrolled cell to index zero, or dropping a newly
+/// exposed edge cell for a frame when the wheel or scrollbar moves.
+#[gpui::test]
+fn horizontal_input_keeps_the_displayed_cell_identity(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, probe) = scrolled_fixture(cx);
+        let state = &probe.state;
+        let clicks = &probe.clicks;
+        settle(&mut visual);
+        let pos = point(px(80.), px(40.));
+        visual.simulate_mouse_move(pos, None, Modifiers::none());
+        visual.simulate_event(gpui::ScrollWheelEvent {
+            position: pos,
+            delta: gpui::ScrollDelta::Pixels(point(px(-300.), px(0.))),
+            ..Default::default()
+        });
+        visual.simulate_frame();
+        let cell = visual.debug_bounds("moon-table-cell-0-2").unwrap();
+        assert_eq!(cell.left(), px(40.));
+        let position = cell.center();
+        let modifiers = Modifiers::none();
+        visual.simulate_click(position, modifiers);
+        assert_eq!(cx.read(|cx| state.read(cx).selected_cell), Some((0, 2)));
+        visual.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+        });
+        assert_eq!(*clicks.borrow(), [(0, 2)]);
+        visual.simulate_mouse_down(position, MouseButton::Right, modifiers);
+        visual.simulate_mouse_up(position, MouseButton::Right, modifiers);
+        assert_eq!(
+            cx.read(|cx| state.read(cx).right_clicked_cell),
+            Some((0, 2))
+        );
+        visual.simulate_keystrokes("right");
+        visual.simulate_frame();
+        assert_eq!(cx.read(|cx| state.read(cx).selected_cell), Some((0, 3)));
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-3").unwrap().left(),
+            px(120.)
+        );
+        visual.simulate_mouse_move(point(px(2.), px(100.)), None, modifiers);
+        settle(&mut visual);
+        visual.simulate_mouse_move(position, None, modifiers);
+        settle(&mut visual);
+        cx.background_executor
+            .advance_clock(Duration::from_millis(900));
+        settle(&mut visual);
+        assert!(visual.debug_bounds("moon-table-cell-tooltip:d").is_some());
+        let track = point(px(2.), px(116.));
+        visual.simulate_mouse_move(track, None, modifiers);
+        visual.simulate_click(track, modifiers);
+        visual.simulate_frame();
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-0").unwrap().left(),
+            px(20.)
+        );
+    }
+}
+
 /// Stable identity of the header-edge probe table.
 const HEADER_EDGE_TABLE_ID: &str = "data-table-header-edge";
 
@@ -1040,7 +1324,15 @@ fn sequential_width_edits_share_the_same_filler_and_refit_on_resize(cx: &mut gpu
             update_probe(&mut visual, |probe| probe.viewport = 250.0);
             let expected = match policy {
                 MoonDataTableWidthPolicy::Fit => [43.0, 105.0, 145.0, 250.0],
-                MoonDataTableWidthPolicy::Preserve => [90.0, 220.0, 280.0, 500.0],
+                MoonDataTableWidthPolicy::Preserve => {
+                    // Bring the fourth cell into view while keeping the first
+                    // partially visible, then verify all four translated edges.
+                    let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+                    assert_eq!(scroll.max_offset().x, px(250.0));
+                    scroll.set_offset(point(px(-40.0), px(0.0)));
+                    settle(&mut visual);
+                    [50.0, 180.0, 240.0, 460.0]
+                }
             };
             assert_eq!(edges(&mut visual), expected);
             update_probe(&mut visual, |probe| probe.viewport = 500.0);

@@ -1,3 +1,5 @@
+//! Table primitives, row geometry and cell rendering.
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -376,12 +378,58 @@ pub(crate) struct TableHeaderFacet {
     pub(crate) separator: Hsla,
 }
 
+/// The part of a row inside the horizontal clip, in full display coordinates.
+#[derive(Clone, Copy, Default)]
+pub(super) struct VisibleColumns {
+    first: usize,
+    end: usize,
+    skipped_width: Pixels,
+}
+
+impl VisibleColumns {
+    /// Find the cells intersecting the current mask, starting at the scrolled
+    /// row origin plus its gutter. GPUI snaps each fixed length before flex
+    /// layout, including the padding that sets a narrow cell's minimum width.
+    pub(super) fn for_row(
+        columns: &[MoonTableColumn],
+        origin: Pixels,
+        gutter: Pixels,
+        window: &Window,
+    ) -> Self {
+        let clip = window.content_mask().bounds;
+        let mut visible = Self::default();
+        if clip.size.width <= Pixels::ZERO {
+            return visible;
+        }
+        let start = origin + window.pixel_snap(gutter);
+        let mut left = start;
+        for column in columns {
+            // GPUI rounds the mask outward when painting. Compare snapped
+            // cell edges to the raw mask so even a fractional overlap counts.
+            if window.pixel_snap(left) >= clip.right() {
+                break;
+            }
+            let padding = window.pixel_snap(px(column.cell_pad_left))
+                + window.pixel_snap(px(column.cell_pad_right));
+            left += window.pixel_snap(px(column.width)).max(padding);
+            visible.end += 1;
+            if window.pixel_snap(left) <= clip.left() {
+                visible.first = visible.end;
+                visible.skipped_width = left - start;
+            }
+        }
+        visible
+    }
+}
+
 pub(crate) struct MoonTable;
 
 impl MoonTable {
-    /// Lay out one row and let the data table add selection and pointer behavior to each cell.
+    /// Lay out the full row and decorate only its visible cells. Keep the
+    /// indices of the complete display order for selection, events and IDs.
     pub(crate) fn render_row_inline_with_cells(
         columns: &[MoonTableColumn],
+        visible: VisibleColumns,
         row: MoonTableRow,
         row_ix: usize,
         row_height: f32,
@@ -416,7 +464,16 @@ impl MoonTable {
             );
         }
 
-        for (column_ix, (column, cell)) in columns.iter().zip(row.cells).enumerate() {
+        if visible.first != 0 {
+            row_el = row_el.child(div().flex_none().w(visible.skipped_width));
+        }
+        for (column_ix, (column, cell)) in columns
+            .iter()
+            .zip(row.cells)
+            .enumerate()
+            .take(visible.end)
+            .skip(visible.first)
+        {
             let cell =
                 Self::render_cell(column, cell, (row_ix, column_ix), row.text_alpha, p, tokens);
             row_el = row_el.child(decorate_cell(column_ix, cell));

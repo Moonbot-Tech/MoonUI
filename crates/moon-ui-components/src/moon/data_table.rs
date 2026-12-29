@@ -1,4 +1,6 @@
-use std::{collections::HashMap, rc::Rc};
+//! Virtualized data tables, retained selection and column interactions.
+
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -14,7 +16,10 @@ use super::{
         MOON_SCROLLBAR_TRACK, MoonScrollAxis, MoonScrollbarVisibility,
         moon_horizontal_track_is_drawn, moon_scrollbar_overlay_with_palette,
     },
-    table::{MoonTableAlign, MoonTableCell, MoonTableColumn, MoonTableRow, MoonTableStyle},
+    table::{
+        MoonTableAlign, MoonTableCell, MoonTableColumn, MoonTableRow, MoonTableStyle,
+        VisibleColumns,
+    },
     theme::{MoonTheme, MoonThemeTokens},
     tokens::{MoonPalette, MoonRect, MoonTone, rgba_from},
     virtual_list::{MoonVirtualList, MoonVirtualListScrollHandle},
@@ -334,9 +339,9 @@ impl MoonDataRow {
     /// Lay one element across the whole row, above the cells and outside their clipping.
     ///
     /// Forwards to [`MoonTableRow::banner`], which carries the contract: a section heading or any
-    /// other row-wide statement, on a row whose cells are decorative. The cells are still emitted
-    /// — they keep the column geometry and any background the row paints — the banner simply
-    /// covers them.
+    /// other row-wide statement, on a row whose cells are decorative. Visible cells retain
+    /// their positions beneath the banner, which spans the full row even when offscreen cells
+    /// are skipped.
     ///
     /// Args:
     ///     banner: The element to lay across the row.
@@ -1081,10 +1086,10 @@ impl RenderOnce for MoonDataTable {
                 })
                 .collect(),
         );
-        let table_columns = columns
+        let table_columns: Rc<[MoonTableColumn]> = columns
             .iter()
             .map(MoonDataTableColumn::as_table_column)
-            .collect::<Vec<_>>();
+            .collect();
         let row_columns = table_columns.clone();
         let columns_min_width = columns.iter().map(|column| column.width).sum::<f32>();
         let table_min_width = (columns_min_width + row_header_width).max(1.0);
@@ -1267,7 +1272,11 @@ impl RenderOnce for MoonDataTable {
         let rows_id = id.clone();
         let rows_context_id = id.clone();
         let rows_context_builder = context_menu_builder.clone();
-        let cell_perm = cell_perm.clone();
+        // The list measures a fixed-height row twice before requesting its
+        // visible range. Neither measurement needs cell contents.
+        let visible = Rc::new(Cell::new(VisibleColumns::default()));
+        let row_visible = visible.clone();
+        let list_bounds = scroll_handle.0.borrow().base_handle.clone();
         let mut rows_list = MoonVirtualList::new(
             SharedString::from(format!("{id}:rows")),
             self.row_count,
@@ -1313,6 +1322,7 @@ impl RenderOnce for MoonDataTable {
                 let tokens = MoonTheme::active_tokens(cx);
                 let row_content = super::table::MoonTable::render_row_inline_with_cells(
                     &row_columns,
+                    row_visible.get(),
                     row.as_table_row(),
                     ix,
                     row_height,
@@ -1508,6 +1518,16 @@ impl RenderOnce for MoonDataTable {
                 row_el.child(row_content)
             },
         )
+        .on_visible_range(move |_, window, _| {
+            // Only now has the parent scroller clamped its offset to this
+            // frame's content width. The list origin includes that translation.
+            visible.set(VisibleColumns::for_row(
+                &table_columns,
+                list_bounds.bounds().left(),
+                px(row_header_width),
+                window,
+            ));
+        })
         .surface(true)
         .background_policy(background_policy)
         .border(false)
