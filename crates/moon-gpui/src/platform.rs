@@ -674,6 +674,36 @@ pub struct FrameDiagnostics {
     pub gpu_canvas_text_reuses: u64,
 }
 
+/// Returns the normal window rectangle needed to meet `minimum`, or `None` if it already fits.
+/// All three rectangles/sizes use the same coordinates (logical or native, including any
+/// frame). Keep the top left unless the work area forces an adjustment.
+#[doc(hidden)]
+pub fn fit_window_min_size<T>(
+    current: Bounds<T>,
+    minimum: Size<T>,
+    work: Bounds<T>,
+) -> Option<Bounds<T>>
+where
+    T: Copy + Debug + Default + Ord + ops::Add<Output = T> + ops::Sub<Output = T>,
+{
+    if current.size.width >= minimum.width && current.size.height >= minimum.height {
+        return None;
+    }
+    let size = current.size.max(&minimum).min(&work.size);
+    let origin = point(
+        current.origin.x.clamp(
+            work.origin.x,
+            work.origin.x + (work.size.width - size.width),
+        ),
+        current.origin.y.clamp(
+            work.origin.y,
+            work.origin.y + (work.size.height - size.height),
+        ),
+    );
+    let target = Bounds::new(origin, size);
+    (target != current).then_some(target)
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -681,6 +711,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn window_bounds(&self) -> WindowBounds;
     fn content_size(&self) -> Size<Pixels>;
     fn resize(&mut self, size: Size<Pixels>);
+    /// Replace the logical minimum, growing a normal window if needed. Deliver resize
+    /// callbacks outside this call, after the application releases the window.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>);
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;

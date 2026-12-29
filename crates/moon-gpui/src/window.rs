@@ -1264,6 +1264,9 @@ pub struct Window {
     pub(crate) removed: bool,
     should_close: RefCell<Option<WindowCloseCallback>>,
     pub(crate) platform_window: Box<dyn PlatformWindow>,
+    min_size: Option<Size<Pixels>>,
+    // Outer None means no deferred request. Inner None clears the limit.
+    pending_min_size: Option<Option<Size<Pixels>>>,
     display_id: Option<DisplayId>,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Arc<WindowTextSystem>,
@@ -1919,6 +1922,8 @@ impl Window {
             removed: false,
             should_close: RefCell::new(None),
             platform_window,
+            min_size: window_min_size,
+            pending_min_size: None,
             display_id,
             sprite_atlas,
             text_system,
@@ -2655,6 +2660,41 @@ impl Window {
     /// [`Self::window_bounds`] restores unchanged under content zoom.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);
+    }
+
+    /// Change the minimum for user resizing, or clear it with `None`. Like
+    /// [`WindowOptions::window_min_size`], this uses platform logical pixels before
+    /// [`Self::content_zoom`]. Repeating the current value does nothing.
+    ///
+    /// A smaller normal window grows to fit within its display's work area. Maximized,
+    /// full-screen and minimized windows wait until restored. On Wayland this requests
+    /// a larger surface and sets the minimum, but the compositor controls placement and
+    /// may override the size. Wayland also does not report minimization directly, so
+    /// growth waits for restoration when suspension or a minimize request is known.
+    /// Bounds observers run after the current update.
+    pub fn set_min_size(&mut self, minimum: Option<Size<Pixels>>, cx: &mut App) {
+        if self.pending_min_size.unwrap_or(self.min_size) == minimum {
+            return;
+        }
+        if !self.invalidator.not_drawing() || self.pending_min_size.is_some() {
+            if self.pending_min_size.replace(minimum).is_none() {
+                self.defer(cx, |window, _| {
+                    if let Some(minimum) = window.pending_min_size.take() {
+                        window.apply_min_size(minimum);
+                    }
+                });
+            }
+            return;
+        }
+        self.apply_min_size(minimum);
+    }
+
+    /// A draw may have changed its mind and returned to the installed limit.
+    fn apply_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        if self.min_size != minimum {
+            self.min_size = minimum;
+            self.platform_window.set_min_size(minimum);
+        }
     }
 
     /// Returns whether or not the window is currently fullscreen

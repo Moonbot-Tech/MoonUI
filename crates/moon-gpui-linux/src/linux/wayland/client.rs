@@ -135,6 +135,7 @@ pub struct Globals {
 }
 
 impl Globals {
+    /// Bind the supported globals, including XDG suspension events where available.
     fn new(
         globals: GlobalList,
         executor: ForegroundExecutor,
@@ -163,7 +164,7 @@ impl Globals {
             primary_selection_manager: globals.bind(&qh, 1..=1, ()).ok(),
             shm: globals.bind(&qh, 1..=1, ()).unwrap(),
             seat,
-            wm_base: globals.bind(&qh, 1..=5, ()).unwrap(),
+            wm_base: globals.bind(&qh, 1..=6, ()).unwrap(),
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -185,11 +186,14 @@ pub struct InProgressOutput {
     scale: Option<i32>,
     position: Option<Point<DevicePixels>>,
     size: Option<Size<DevicePixels>>,
+    swap_axes: bool,
     subpixel: Option<wl_output::Subpixel>,
     refresh_interval: Option<Duration>,
 }
 
 impl InProgressOutput {
+    /// Keep the native mode intact for display reporting and orient the fallback geometry
+    /// for window sizing. Geometry and Mode may arrive in either order.
     fn complete(&self) -> Option<Output> {
         if let Some((position, size)) = self.position.zip(self.size) {
             let scale = self.scale.unwrap_or(1);
@@ -197,6 +201,11 @@ impl InProgressOutput {
                 name: self.name.clone(),
                 scale,
                 bounds: Bounds::new(position, size),
+                oriented_size: if self.swap_axes {
+                    Size::new(size.height, size.width)
+                } else {
+                    size
+                },
                 subpixel: self.subpixel,
                 refresh_interval: self.refresh_interval,
             })
@@ -211,6 +220,7 @@ pub struct Output {
     pub name: Option<String>,
     pub scale: i32,
     pub bounds: Bounds<DevicePixels>,
+    pub(super) oriented_size: Size<DevicePixels>,
     pub subpixel: Option<wl_output::Subpixel>,
     pub refresh_interval: Option<Duration>,
 }
@@ -1251,6 +1261,7 @@ impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
 }
 
 impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
+    /// Collect each output description and propagate later mode and orientation changes.
     fn event(
         this: &mut Self,
         output: &wl_output::WlOutput,
@@ -1273,7 +1284,23 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             wl_output::Event::Scale { factor } => {
                 in_progress_output.scale = Some(factor);
             }
-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
+            wl_output::Event::Geometry {
+                x,
+                y,
+                subpixel,
+                transform,
+                ..
+            } => {
+                use wl_output::Transform;
+                in_progress_output.swap_axes = matches!(
+                    transform,
+                    WEnum::Value(
+                        Transform::_90
+                            | Transform::_270
+                            | Transform::Flipped90
+                            | Transform::Flipped270
+                    )
+                );
                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
                 if let WEnum::Value(subpixel) = subpixel {
                     in_progress_output.subpixel = Some(subpixel);
@@ -1294,9 +1321,14 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             }
             wl_output::Event::Done => {
                 if let Some(complete) = in_progress_output.complete() {
-                    state.outputs.insert(output.id(), complete);
+                    let id = output.id();
+                    let previous = state.outputs.insert(id.clone(), complete.clone());
+                    if previous.is_some_and(|old| old != complete) {
+                        drop(state);
+                        this.for_each_window(|window| window.update_output(&id, &complete));
+                    }
                 }
-                state.in_progress_outputs.remove(&output.id());
+                // Retain the last description: later updates may contain only one field.
             }
             _ => {}
         }

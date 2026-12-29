@@ -109,6 +109,10 @@ pub struct WaylandWindowState {
     globals: Globals,
     renderer: WgpuRenderer,
     bounds: Bounds<Pixels>,
+    runtime_minimum: Option<Size<Pixels>>,
+    configure_bounds: Option<Size<Pixels>>,
+    suspended: bool,
+    minimize_requested: bool,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
@@ -385,6 +389,10 @@ impl WaylandWindowState {
             display: None,
             renderer,
             bounds: options.bounds,
+            runtime_minimum: None,
+            configure_bounds: None,
+            suspended: false,
+            minimize_requested: false,
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
@@ -425,9 +433,13 @@ impl WaylandWindowState {
         self.renderer.set_subpixel_layout(is_bgr);
     }
 
+    /// Retain the previous highest-density output only while the surface still occupies it.
     pub fn primary_output_scale(&mut self) -> i32 {
         let mut scale = 1;
-        let mut current_output = self.display.take();
+        let mut current_output = self
+            .display
+            .take()
+            .and_then(|(id, _)| self.outputs.get(&id).cloned().map(|output| (id, output)));
         for (id, output) in self.outputs.iter() {
             if let Some((_, output_data)) = &current_output {
                 if output.scale > output_data.scale {
@@ -440,6 +452,68 @@ impl WaylandWindowState {
         }
         self.display = current_output;
         scale
+    }
+
+    /// XDG limits are window geometry, excluding client shadows. Prefer the compositor's
+    /// work area to the entire output and never contradict the GPU maximum sent at creation.
+    fn minimum_geometry(&self) -> Size<Pixels> {
+        let max = px((self.renderer.max_texture_size() as f32 / self.scale.max(1.)).floor());
+        let mut limit = size(max, max);
+        if let Some((_, display)) = &self.display {
+            limit = limit.min(&display.oriented_size.to_pixels(self.scale));
+        }
+        if let Some(bounds) = self.configure_bounds {
+            if bounds.width > px(0.) {
+                limit.width = limit.width.min(bounds.width);
+            }
+            if bounds.height > px(0.) {
+                limit.height = limit.height.min(bounds.height);
+            }
+        }
+        self.runtime_minimum
+            .unwrap_or_default()
+            .min(&limit)
+            .max(&Size::default())
+    }
+
+    /// Send the current logical limit or the XDG reset value of zero on both axes.
+    fn publish_minimum(&self) {
+        if let Some(toplevel) = self.surface_state.toplevel() {
+            let min = self.minimum_geometry();
+            toplevel.set_min_size(f32::from(min.width) as i32, f32::from(min.height) as i32);
+        }
+    }
+
+    /// Grow the normal surface by the missing geometry, accounting for tiled edges.
+    fn fit_minimum(&self, current: Size<Pixels>) -> Size<Pixels> {
+        if self.runtime_minimum.is_none()
+            || self.suspended
+            || self.minimize_requested
+            || self.maximized
+            || self.fullscreen
+        {
+            return current;
+        }
+        let minimum = compute_outer_size(self.inset(), Some(self.minimum_geometry()), self.tiling)
+            .unwrap_or_default();
+        current.max(&minimum)
+    }
+
+    /// XDG geometry is surface-local. Leave placement to the compositor and omit shadows.
+    fn set_window_geometry(&self, size: Size<Pixels>) {
+        let geometry = inset_by_tiling(
+            Bounds::new(Point::default(), size),
+            self.inset(),
+            self.tiling,
+        )
+        .map(|v| f32::from(v) as i32)
+        .map_size(|v| v.max(1));
+        self.surface_state.set_geometry(
+            geometry.origin.x,
+            geometry.origin.y,
+            geometry.size.width,
+            geometry.size.height,
+        );
     }
 
     pub fn inset(&self) -> Pixels {
@@ -697,6 +771,7 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Apply compositor geometry, retaining the runtime minimum when normal bounds return.
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
             {
@@ -716,6 +791,7 @@ impl WaylandWindowStatePtr {
 
                 if let Some(mut configure) = state.in_progress_configure.take() {
                     let got_unmaximized = state.maximized && !configure.maximized;
+                    let left_fullscreen = state.fullscreen && !configure.fullscreen;
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
@@ -732,6 +808,17 @@ impl WaylandWindowStatePtr {
                         } else {
                             compute_outer_size(state.inset(), configure.size, state.tiling)
                         };
+                        if state.runtime_minimum.is_some()
+                            && !state.suspended
+                            && !state.minimize_requested
+                        {
+                            let normal = configure.size.unwrap_or(if left_fullscreen {
+                                state.window_bounds.size
+                            } else {
+                                state.bounds.size
+                            });
+                            configure.size = Some(state.fit_minimum(normal));
+                        }
                         if let Some(size) = configure.size {
                             state.window_bounds = Bounds {
                                 origin: Point::default(),
@@ -748,20 +835,7 @@ impl WaylandWindowStatePtr {
             let mut state = self.state.borrow_mut();
             state.surface_state.ack_configure(serial);
 
-            let window_geometry = inset_by_tiling(
-                state.bounds.map_origin(|_| px(0.0)),
-                state.inset(),
-                state.tiling,
-            )
-            .map(|v| f32::from(v) as i32)
-            .map_size(|v| if v <= 0 { 1 } else { v });
-
-            state.surface_state.set_geometry(
-                window_geometry.origin.x,
-                window_geometry.origin.y,
-                window_geometry.size.width,
-                window_geometry.size.height,
-            );
+            state.set_window_geometry(state.bounds.size);
 
             let request_frame_callback = !state.acknowledged_first_configure;
             if request_frame_callback {
@@ -808,8 +882,19 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Track recommended geometry and visibility alongside configure state. Returns true on close.
     pub fn handle_toplevel_event(&self, event: xdg_toplevel::Event) -> bool {
         match event {
+            xdg_toplevel::Event::ConfigureBounds { width, height } => {
+                let mut state = self.state.borrow_mut();
+                state.configure_bounds =
+                    (width > 0 || height > 0).then(|| size(px(width as f32), px(height as f32)));
+                if state.runtime_minimum.is_some() {
+                    drop(state);
+                    self.request_minimum_fit();
+                }
+                false
+            }
             xdg_toplevel::Event::Configure {
                 width,
                 height,
@@ -827,6 +912,8 @@ impl WaylandWindowStatePtr {
                 let mut fullscreen = false;
                 let mut maximized = false;
                 let mut resizing = false;
+                let mut suspended = false;
+                let mut activated = false;
 
                 for state in states {
                     match state {
@@ -837,6 +924,8 @@ impl WaylandWindowStatePtr {
                             fullscreen = true;
                         }
                         xdg_toplevel::State::Resizing => resizing = true,
+                        xdg_toplevel::State::Suspended => suspended = true,
+                        xdg_toplevel::State::Activated => activated = true,
                         xdg_toplevel::State::TiledTop => {
                             tiling.top = true;
                         }
@@ -860,6 +949,11 @@ impl WaylandWindowStatePtr {
                 }
 
                 let mut state = self.state.borrow_mut();
+                // Losing activation is not a restore. Older compositors cannot send Suspended.
+                if activated || (state.suspended && !suspended) {
+                    state.minimize_requested = false;
+                }
+                state.suspended = suspended;
                 state.in_progress_configure = Some(InProgressConfigure {
                     size,
                     fullscreen,
@@ -956,6 +1050,21 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Refresh the cached mode even when an output rotates without a surface leave/enter.
+    pub(super) fn update_output(&self, id: &ObjectId, output: &Output) {
+        let mut state = self.state.borrow_mut();
+        let Some(cached) = state.outputs.get_mut(id) else {
+            return;
+        };
+        *cached = output.clone();
+        state.primary_output_scale();
+        if state.runtime_minimum.is_some() {
+            drop(state);
+            self.request_minimum_fit();
+        }
+    }
+
+    /// Refresh the work-area cap on monitor transitions even at unchanged scale.
     #[allow(clippy::mutable_key_type)]
     pub fn handle_surface_event(
         &self,
@@ -973,29 +1082,9 @@ impl WaylandWindowStatePtr {
                 };
 
                 state.outputs.insert(id, output.clone());
-
-                let scale = state.primary_output_scale();
-                state.update_subpixel_layout();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
             }
             wl_surface::Event::Leave { output } => {
                 state.outputs.remove(&output.id());
-
-                let scale = state.primary_output_scale();
-                state.update_subpixel_layout();
-
-                // We use `PreferredBufferScale` instead to set the scale if it's available
-                if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
-                    state.surface.set_buffer_scale(scale);
-                    drop(state);
-                    self.rescale(scale as f32);
-                }
             }
             wl_surface::Event::PreferredBufferScale { factor } => {
                 // We use `WpFractionalScale` instead to set the scale if it's available
@@ -1004,8 +1093,23 @@ impl WaylandWindowStatePtr {
                     drop(state);
                     self.rescale(factor as f32);
                 }
+                return;
             }
-            _ => {}
+            _ => return,
+        }
+        let scale = state.primary_output_scale();
+        state.update_subpixel_layout();
+        let refit = state.runtime_minimum.is_some() && state.display.is_some();
+        // Prefer the compositor's buffer scale when available.
+        if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+            state.surface.set_buffer_scale(scale);
+            drop(state);
+            self.set_size_and_scale(None, Some(scale as f32));
+        } else {
+            drop(state);
+        }
+        if refit {
+            self.request_minimum_fit();
         }
     }
 
@@ -1085,8 +1189,12 @@ impl WaylandWindowStatePtr {
         self.set_size_and_scale(Some(size), None);
     }
 
+    /// Recompute the output's logical extent at the preferred integer or fractional scale.
     pub fn rescale(&self, scale: f32) {
         self.set_size_and_scale(None, Some(scale));
+        if self.state.borrow().runtime_minimum.is_some() {
+            self.request_minimum_fit();
+        }
     }
 
     pub fn close(&self) {
@@ -1136,8 +1244,15 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// Focus can be the first restore signal on compositors without suspended state.
     pub fn set_focused(&self, focus: bool) {
         self.state.borrow_mut().active = focus;
+        if focus && self.state.borrow().minimize_requested {
+            self.state.borrow_mut().minimize_requested = false;
+            if self.state.borrow().runtime_minimum.is_some() {
+                self.request_minimum_fit();
+            }
+        }
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1146,6 +1261,33 @@ impl WaylandWindowStatePtr {
         if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
             adapter.update_window_focus_state(focus);
         }
+    }
+
+    /// Publish after the current configure has been acknowledged, even without a redraw.
+    /// A newer request or a special window state can supersede an earlier growth request.
+    fn request_minimum_fit(&self) {
+        let state = self.state.borrow();
+        let window = self.clone();
+        state
+            .globals
+            .executor
+            .spawn(async move {
+                let mut state = window.state.borrow_mut();
+                // The client may retain the state after Drop destroyed the surface and renderer.
+                if !state.surface.is_alive() {
+                    return;
+                }
+                state.publish_minimum();
+                state.surface.commit();
+                let target = state.fit_minimum(state.bounds.size);
+                if target != state.bounds.size {
+                    state.window_bounds.size = target;
+                    state.set_window_geometry(target);
+                    drop(state);
+                    window.resize(target);
+                }
+            })
+            .detach();
     }
 
     pub fn set_hovered(&self, focus: bool) {
@@ -1255,36 +1397,23 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().bounds.size
     }
 
+    /// Request a new surface extent and resize the drawable outside the app borrow.
     fn resize(&mut self, size: Size<Pixels>) {
         let state = self.borrow();
         let state_ptr = self.0.clone();
-
-        // Keep window geometry consistent with configure handling. On Wayland, window geometry is
-        // surface-local: resizing should not attempt to translate the window; the compositor
-        // controls placement. We also account for client-side decoration insets and tiling.
-        let window_geometry = inset_by_tiling(
-            Bounds {
-                origin: Point::default(),
-                size,
-            },
-            state.inset(),
-            state.tiling,
-        )
-        .map(|v| f32::from(v) as i32)
-        .map_size(|v| if v <= 0 { 1 } else { v });
-
-        state.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
+        state.set_window_geometry(size);
 
         state
             .globals
             .executor
             .spawn(async move { state_ptr.resize(size) })
             .detach();
+    }
+
+    /// Commit the XDG hint even if no frame is due. Placement belongs to the compositor.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        self.borrow_mut().runtime_minimum = minimum;
+        self.0.request_minimum_fit();
     }
 
     fn scale_factor(&self) -> f32 {
@@ -1404,9 +1533,12 @@ impl PlatformWindow for WaylandWindow {
             .is_some_and(|ctx| ctx.supports_dual_source_blending())
     }
 
+    /// XDG has no minimized event. Park growth until activation or resumption.
     fn minimize(&self) {
-        if let Some(toplevel) = self.borrow().surface_state.toplevel() {
+        let mut state = self.borrow_mut();
+        if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.set_minimized();
+            state.minimize_requested = true;
         }
     }
 

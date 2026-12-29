@@ -531,6 +531,17 @@ impl PlatformWindow for WebWindow {
             .ok();
     }
 
+    /// Browsers own the outer window. Constrain the canvas in CSS logical pixels.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        let style = self.inner.canvas.style();
+        let minimum = minimum.unwrap_or_default();
+        for (name, value) in [("min-width", minimum.width), ("min-height", minimum.height)] {
+            style
+                .set_property(name, &format!("{}px", f32::from(value)))
+                .ok();
+        }
+    }
+
     fn scale_factor(&self) -> f32 {
         self.inner.state.borrow().scale_factor
     }

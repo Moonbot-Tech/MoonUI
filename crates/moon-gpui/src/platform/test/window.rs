@@ -1,9 +1,10 @@
 use crate::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels,
-    DispatchEventResult, GpuSpecs, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameRequester,
-    PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, RequestFrameOptions, Rgba, Scene, Size, TestPlatform, TileId, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
+    DispatchEventResult, GpuSpecs, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    PlatformFrameRequester, PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, RequestFrameOptions, Rgba, Scene, Size, TestPlatform,
+    TileId, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowParams,
 };
 use collections::HashMap;
 use gpui_util::ResultExt as _;
@@ -20,6 +21,11 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) scale_factor: f32,
+    pub(crate) min_size_updates: usize,
+    minimum: Option<Size<Pixels>>,
+    maximized: bool,
+    minimized: bool,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
@@ -88,6 +94,11 @@ impl TestWindow {
         };
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            scale_factor: 2.,
+            min_size_updates: 0,
+            minimum: params.window_min_size,
+            maximized: false,
+            minimized: false,
             display,
             platform,
             handle,
@@ -123,9 +134,16 @@ impl TestWindow {
         }
     }
 
+    /// Apply a user resize in platform pixels, including any runtime minimum.
     pub fn simulate_resize(&mut self, size: Size<Pixels>) {
         let scale_factor = self.scale_factor();
         let mut lock = self.0.lock();
+        let size = match lock.minimum {
+            Some(minimum) if !lock.is_fullscreen && !lock.maximized && !lock.minimized => {
+                size.max(&minimum.min(&lock.display.visible_bounds().size))
+            }
+            _ => size,
+        };
         // Always update bounds, even if no callback is registered
         lock.bounds.size = size;
         let Some(mut callback) = lock.resize_callback.take() else {
@@ -134,6 +152,38 @@ impl TestWindow {
         drop(lock);
         callback(size, scale_factor);
         self.0.lock().resize_callback = Some(callback);
+    }
+
+    /// Deliver one resize for a combined move and growth, after the caller releases the app.
+    fn grow_to_minimum(&self) {
+        let state = self.0.lock();
+        if state.minimum.is_none() || state.is_fullscreen || state.maximized || state.minimized {
+            return;
+        }
+        let Some(platform) = state.platform.upgrade() else {
+            return;
+        };
+        drop(state);
+        let mut window = self.clone();
+        platform
+            .foreground_executor()
+            .spawn(async move {
+                let mut state = window.0.lock();
+                if state.is_fullscreen || state.maximized || state.minimized {
+                    return;
+                }
+                let Some(minimum) = state.minimum else { return };
+                if let Some(bounds) = crate::fit_window_min_size(
+                    state.bounds,
+                    minimum,
+                    state.display.visible_bounds(),
+                ) {
+                    state.bounds.origin = bounds.origin;
+                    drop(state);
+                    window.simulate_resize(bounds.size);
+                }
+            })
+            .detach();
     }
 
     /// Move the window to `origin` and deliver the platform's moved callback, size untouched.
@@ -180,8 +230,9 @@ impl PlatformWindow for TestWindow {
         WindowBounds::Windowed(self.bounds())
     }
 
+    /// Report the simulated maximize state.
     fn is_maximized(&self) -> bool {
-        false
+        self.0.lock().maximized
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -193,8 +244,18 @@ impl PlatformWindow for TestWindow {
         lock.bounds.size = size;
     }
 
+    /// Record a native request separately from its resulting resize event.
+    fn set_min_size(&mut self, minimum: Option<Size<Pixels>>) {
+        let mut state = self.0.lock();
+        state.min_size_updates += 1;
+        state.minimum = minimum;
+        drop(state);
+        self.grow_to_minimum();
+    }
+
+    /// Return the simulated monitor density.
     fn scale_factor(&self) -> f32 {
-        2.0
+        self.0.lock().scale_factor
     }
 
     fn appearance(&self) -> WindowAppearance {
@@ -242,7 +303,11 @@ impl PlatformWindow for TestWindow {
         )
     }
 
+    /// Restore a minimized window before handing it activation.
     fn activate(&self) {
+        if std::mem::take(&mut self.0.lock().minimized) {
+            self.grow_to_minimum();
+        }
         self.0
             .lock()
             .platform
@@ -289,17 +354,25 @@ impl PlatformWindow for TestWindow {
         unimplemented!()
     }
 
+    /// Keep normal bounds parked until activation.
     fn minimize(&self) {
-        unimplemented!()
+        self.0.lock().minimized = true;
     }
 
+    /// Toggle maximization and apply a pending limit on restore.
     fn zoom(&self) {
-        unimplemented!()
+        let mut lock = self.0.lock();
+        lock.maximized = !lock.maximized;
+        drop(lock);
+        self.grow_to_minimum();
     }
 
+    /// Toggle fullscreen and apply a pending limit on restore.
     fn toggle_fullscreen(&self) {
         let mut lock = self.0.lock();
         lock.is_fullscreen = !lock.is_fullscreen;
+        drop(lock);
+        self.grow_to_minimum();
     }
 
     fn is_fullscreen(&self) -> bool {
