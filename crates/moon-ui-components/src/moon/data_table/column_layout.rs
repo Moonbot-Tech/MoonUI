@@ -117,8 +117,8 @@ pub(super) fn auto_width_columns(
 }
 
 /// Give back space to a widening divider from its visible `right` suffix.
-/// Fillers absorb the deficit when they own the spare space. Otherwise only Fit
-/// shrinks neighbours. Preserve scrolls, as does any deficit beyond the floors.
+/// With a filler, only the group owning the spare space gives it back. Without
+/// one, Fit shrinks the suffix and Preserve scrolls.
 pub(super) fn shrink_after_divider(
     right: &mut [MoonDataTableColumn],
     available: f32,
@@ -126,16 +126,15 @@ pub(super) fn shrink_after_divider(
     snap: impl Fn(f32) -> f32 + Copy,
 ) {
     let grows = growth_group(right);
-    let filler_only =
-        right.iter().any(|c| grows(c) && c.fill) && !right.iter().any(|c| grows(c) && !c.fill);
-    if !filler_only && policy == MoonDataTableWidthPolicy::Preserve {
+    let has_filler = right.iter().any(|c| !c.no_grow && c.fill);
+    if !has_filler && policy == MoonDataTableWidthPolicy::Preserve {
         return;
     }
     // A neighbour already narrower than its Fit minimum must never jump up to it.
     let floors: Vec<_> = right
         .iter()
         .map(|c| {
-            if filler_only && !grows(c) {
+            if has_filler && !grows(c) {
                 c.width
             } else {
                 let floor = match policy {

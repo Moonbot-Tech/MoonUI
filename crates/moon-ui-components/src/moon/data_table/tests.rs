@@ -863,14 +863,11 @@ fn saved_filler_absorbs_divider_moves_in_both_directions(cx: &mut gpui::TestAppC
                 [(-30.0, [80.0, 180.0, 240.0, 500.0])],
             );
             for dx in [-30.0, 30.0, 0.0] {
-                visual.update(|_, cx| {
-                    state.update(cx, |state, cx| {
-                        state.set_column_width("b", 100.0 + dx);
-                        cx.notify();
-                    })
-                });
-                settle(&mut visual);
-                assert_eq!(edges(&mut visual), [80.0, 180.0 + dx, 240.0 + dx, 500.0]);
+                let drawn = set_width(&mut visual, &state, "b", 100.0 + dx);
+                assert_eq!(drawn, [80.0, 180.0 + dx, 240.0 + dx, 500.0]);
+                update_probe(&mut visual, |probe| probe.viewport = 501.0);
+                assert_eq!(edges(&mut visual), [80.0, 180.0 + dx, 240.0 + dx, 501.0]);
+                update_probe(&mut visual, |probe| probe.viewport = 500.0);
             }
             visual.update(|_, cx| {
                 state.update(cx, |state, cx| {
@@ -885,6 +882,127 @@ fn saved_filler_absorbs_divider_moves_in_both_directions(cx: &mut gpui::TestAppC
                 [(-30.0, [260.0, 340.0, 410.0, 500.0])],
             );
         }
+    }
+}
+
+/// Change the table inputs and draw until the viewport measurement has settled.
+fn update_probe(visual: &mut VisualTestContext, change: impl FnOnce(&mut ResizeHarness)) {
+    visual.update(|window, cx| {
+        window
+            .root::<ResizeHarness>()
+            .flatten()
+            .unwrap()
+            .update(cx, |probe, cx| {
+                change(probe);
+                cx.notify();
+            });
+    });
+    settle(visual);
+}
+
+/// Apply a caller edit and measure the actual body edges after layout settles.
+fn set_width(
+    visual: &mut VisualTestContext,
+    state: &gpui::Entity<MoonDataTableState>,
+    key: &str,
+    width: f32,
+) -> [f32; 4] {
+    visual.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_column_width(key, width);
+            cx.notify();
+        })
+    });
+    settle(visual);
+    edges(visual)
+}
+
+/// Catches editing from the stored prefix instead of the fitted one, or consuming
+/// an existing scroll range as if the filler had that much spare width.
+#[gpui::test]
+fn width_edits_start_from_the_drawn_prefix_and_preserve_existing_scroll(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(crate::init);
+    let columns = || {
+        [
+            col("a", 80.0),
+            col("b", 100.0),
+            col("c", 60.0),
+            col("d", 60.0).fill(),
+        ]
+    };
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[200.0; 4],
+            600.0,
+            columns(),
+        );
+        assert_eq!(edges(&mut visual), [150.0, 300.0, 450.0, 600.0]);
+        assert_eq!(
+            set_width(&mut visual, &state, "b", 190.0),
+            [150.0, 340.0, 490.0, 600.0]
+        );
+        assert_eq!(
+            set_width(&mut visual, &state, "b", 120.0),
+            [150.0, 270.0, 420.0, 600.0]
+        );
+
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Preserve,
+            &[80.0, 300.0, 60.0, 200.0],
+            500.0,
+            columns(),
+        );
+        assert_eq!(
+            set_width(&mut visual, &state, "b", 290.0),
+            [80.0, 370.0, 430.0, 630.0]
+        );
+        drag_divider(
+            &mut visual,
+            "probe:resize:b",
+            [(30.0, [80.0, 400.0, 460.0, 660.0])],
+        );
+        assert_eq!(cx.read(|cx| state.read(cx).column_widths["d"]), 200.0);
+
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[80.0, 100.0, 60.0, 260.0],
+            500.0,
+            columns(),
+        );
+        assert_eq!(
+            set_width(&mut visual, &state, "d", 290.0),
+            [80.0, 180.0, 240.0, 530.0]
+        );
+        assert_eq!(
+            set_width(&mut visual, &state, "d", 60.0),
+            [80.0, 180.0, 240.0, 500.0]
+        );
+        let (mut visual, state) = resize_fixture(
+            cx,
+            MoonDataTableWidthPolicy::Fit,
+            &[80.0, 100.0, 60.0, 60.0],
+            500.0,
+            columns(),
+        );
+        visual.update(|_, cx| {
+            state.update(cx, |state, cx| {
+                state.column_widths.remove("a");
+                cx.notify();
+            })
+        });
+        settle(&mut visual);
+        assert_eq!(edges(&mut visual), [280.0, 380.0, 440.0, 500.0]);
+        assert_eq!(
+            set_width(&mut visual, &state, "b", 80.0),
+            [280.0, 360.0, 420.0, 500.0]
+        );
     }
 }
 
@@ -919,6 +1037,7 @@ fn drag_prefers_the_untouched_neighbour_of_a_saved_filler(cx: &mut gpui::TestApp
             "probe:resize:b",
             [
                 (-30.0, [80.0, 150.0, 440.0, 500.0]),
+                (30.0, [80.0, 210.0, 440.0, 500.0]),
                 (-10.0, [80.0, 170.0, 440.0, 500.0]),
             ],
         );
@@ -1020,9 +1139,14 @@ fn fit_divider_scrolls_past_the_right_hand_minimums(cx: &mut gpui::TestAppContex
         assert_eq!(edges(&mut visual), [110.0, 240.0, 350.0, 460.0]);
         let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
         assert_eq!(scroll.max_offset().x, px(60.0));
+        // A consumer can derive new minimums from the just-saved widths.
+        for minimum in [115.0, 100.0] {
+            update_probe(&mut visual, |probe| probe.columns[1].min_width = minimum);
+            assert_eq!(edges(&mut visual), [110.0, 240.0, 350.0, 460.0]);
+        }
         drag_divider(&mut visual, strip, [(-30.0, [110.0, 210.0, 320.0, 430.0])]);
 
-        let (mut visual, _) = resize_fixture(
+        let (mut visual, state) = resize_fixture(
             cx,
             MoonDataTableWidthPolicy::Fit,
             &[],
@@ -1043,6 +1167,17 @@ fn fit_divider_scrolls_past_the_right_hand_minimums(cx: &mut gpui::TestAppContex
                 (30.0, [100.0, 230.0, 320.0, 410.0]),
             ],
         );
+        // A smaller row-header gutter can free space without a viewport resize.
+        let wider = visual.update(|window, cx| {
+            let probe = window.root::<ResizeHarness>().flatten().unwrap();
+            state.read(cx).layout_columns(
+                probe.read(cx).columns.to_vec(),
+                430.0,
+                MoonDataTableWidthPolicy::Fit,
+                window,
+            )
+        });
+        assert_eq!(widths(&wider).iter().sum::<f32>(), 430.0);
     }
 }
 

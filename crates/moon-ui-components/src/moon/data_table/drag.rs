@@ -39,49 +39,88 @@ impl ColumnResize {
         for column in &mut columns {
             column.width = snap(column.width);
         }
-        let (left, rest) = columns.split_at_mut(self.index);
-        let (dragged, right) = rest.split_first_mut().expect("pressed a visible divider");
-        let room = available - left.iter().map(|c| c.width).sum::<f32>();
+        let dragged = &columns[self.index];
         let requested = dragged.width + snap(f32::from(x - self.start_x));
-        let start = dragged.width;
-        let total = right.iter().map(|c| c.width).sum::<f32>();
-        let floor = if policy == MoonDataTableWidthPolicy::Fit && snap(start + total) > snap(room) {
+        let overflowing = snap(columns.iter().map(|c| c.width).sum()) > snap(available);
+        let floor = if policy == MoonDataTableWidthPolicy::Fit && overflowing {
             snap(dragged.floor())
         } else {
             MIN_COLUMN_WIDTH
         };
-        dragged.width = requested.max(start.min(floor));
-        let remaining = snap(room - dragged.width);
-        if remaining > snap(total) {
-            column_layout::auto_width_columns(right, remaining, policy, snap);
-        } else if dragged.width > start && remaining < snap(total) {
-            // Only give back this move's deficit. An existing scroll range must not shrink
-            // the suffix further on the first pixel of a new drag.
-            let target = remaining.max(snap(total - (dragged.width - start)));
-            column_layout::shrink_after_divider(right, target, policy, snap);
-        }
+        let width = requested.max(dragged.width.min(floor));
+        resize_column(&mut columns, self.index, width, available, policy, snap);
         columns
+    }
+}
+
+/// Apply an absolute width to a displayed column and distribute the remaining
+/// viewport only to its right. A table already scrolling has no surplus to reclaim.
+/// Panics if `index` is outside the visible columns.
+fn resize_column(
+    columns: &mut [MoonDataTableColumn],
+    index: usize,
+    width: f32,
+    available: f32,
+    policy: MoonDataTableWidthPolicy,
+    snap: impl Fn(f32) -> f32 + Copy,
+) {
+    let (prefix, right) = columns.split_at_mut(index + 1);
+    let start = snap(prefix[index].width);
+    prefix[index].width = width;
+    let remaining = snap(available - prefix.iter().map(|c| snap(c.width)).sum::<f32>());
+    let total = snap(right.iter().map(|c| snap(c.width)).sum());
+    if remaining > total {
+        column_layout::auto_width_columns(right, remaining, policy, snap);
+    } else if remaining < total && snap(remaining + width - start) >= total {
+        column_layout::shrink_after_divider(right, remaining, policy, snap);
     }
 }
 
 /// A manual edit takes precedence over ordinary Fit at the current viewport.
 pub(super) enum WidthEdit {
     /// Intentional horizontal overflow, valid only for the layout just released.
-    Overflow(Vec<(SharedString, f32, f32)>),
-    /// A caller resized one visible column after the viewport was measured.
-    Set(String, f32),
+    Overflow {
+        available: f32,
+        widths: Vec<(SharedString, f32)>,
+    },
+    /// Reconstruct the layout before the edit so Fit uses the drawn prefix.
+    Set {
+        key: String,
+        width: f32,
+        previous: Option<f32>,
+    },
 }
 
 impl MoonDataTableState {
-    /// Resolve render widths for the given viewport without writing preferences.
+    /// Return the ordered render columns for `source` in the available viewport
+    /// using the given policy and window's pixel grid without writing preferences.
     /// Active gestures have already resolved their suffix from the press snapshot.
     pub(super) fn layout_columns(
         &self,
-        columns: &mut [MoonDataTableColumn],
+        source: Vec<MoonDataTableColumn>,
         available: f32,
         policy: MoonDataTableWidthPolicy,
         window: &Window,
-    ) {
+    ) -> Vec<MoonDataTableColumn> {
+        let edit = match &self.width_edit {
+            Some(WidthEdit::Set {
+                key,
+                width,
+                previous,
+            }) if self.column_widths.get(key) == Some(width) => source
+                .iter()
+                .find(|c| c.key.as_ref() == key.as_str())
+                .map(|c| {
+                    (
+                        c.key.clone(),
+                        *width,
+                        previous.unwrap_or(c.width),
+                        previous.is_some() || c.user_sized,
+                    )
+                }),
+            _ => None,
+        };
+        let mut columns = column_layout::ordered_columns(source, self);
         let snap = |value| f32::from(window.pixel_snap(px(value)));
         if let Some(drawn) = self.resize.as_ref().and_then(|r| r.drawn.as_ref())
             && columns
@@ -96,33 +135,39 @@ impl MoonDataTableState {
                     column.width = measured.width;
                 }
             }
-            return;
+            return columns;
         }
-        if let Some(WidthEdit::Overflow(widths)) = &self.width_edit
-            && columns
-                .iter()
-                .map(|c| (&c.key, c.width, c.min_width))
-                .eq(widths.iter().map(|(key, width, min)| (key, *width, *min)))
+        if let Some(WidthEdit::Overflow {
+            available: room,
+            widths,
+        }) = &self.width_edit
+            && snap(*room) == snap(available)
+            && columns.len() == widths.len()
+            && columns.iter().zip(widths).all(|(c, (key, width))| {
+                c.user_sized && c.key == *key && c.width == *width && snap(c.floor()) <= c.width
+            })
         {
-            return;
+            return columns;
         }
-        // After a drag the saved filler includes the entire surplus. A caller widening
-        // a neighbour can take that space back without rescaling the prefix.
-        if let Some(WidthEdit::Set(key, width)) = &self.width_edit
+        if let Some((key, width, previous, saved)) = edit
             && columns.last().is_some_and(|c| c.fill && !c.no_grow)
-            && columns.iter().all(|c| c.user_sized || c.fill || c.no_grow)
-            && let Some(index) = columns
-                .iter()
-                .position(|c| c.key.as_ref() == key.as_str() && c.width == *width)
-            && index + 1 < columns.len()
-            && columns.iter().map(|c| c.width).sum::<f32>() > available
+            && let Some(index) = columns.iter().position(|c| c.key == key)
         {
-            let (prefix, right) = columns.split_at_mut(index + 1);
-            let remaining = available - prefix.iter().map(|c| snap(c.width)).sum::<f32>();
-            column_layout::shrink_after_divider(right, remaining, policy, snap);
-            return;
+            // Replaying the layout that preceded this setter preserves Fit rounding,
+            // untouched columns to the left, and any pre-existing scroll range.
+            columns[index].width = previous;
+            columns[index].user_sized = saved;
+            column_layout::auto_width_columns(&mut columns, available, policy, snap);
+            columns[index].user_sized = true;
+            resize_column(&mut columns, index, snap(width), available, policy, snap);
+            if index + 1 == columns.len() {
+                let prefix = columns[..index].iter().map(|c| snap(c.width)).sum::<f32>();
+                columns[index].width = columns[index].width.max(snap(available - prefix));
+            }
+        } else {
+            column_layout::auto_width_columns(&mut columns, available, policy, snap);
         }
-        column_layout::auto_width_columns(columns, available, policy, snap);
+        columns
     }
 
     /// Refill the `available` space in `window` after pulling the last eligible divider inward.
@@ -137,12 +182,10 @@ impl MoonDataTableState {
         let snap = |width| f32::from(window.pixel_snap(px(width)));
         self.width_edit =
             (snap(columns.iter().map(|c| c.width).sum()) > snap(available)).then(|| {
-                WidthEdit::Overflow(
-                    columns
-                        .iter()
-                        .map(|c| (c.key.clone(), c.width, c.min_width))
-                        .collect(),
-                )
+                WidthEdit::Overflow {
+                    available,
+                    widths: columns.iter().map(|c| (c.key.clone(), c.width)).collect(),
+                }
             });
         if columns[resize.index + 1..].iter().all(|c| c.no_grow) {
             for column in &mut columns {

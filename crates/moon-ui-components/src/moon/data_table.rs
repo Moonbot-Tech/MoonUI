@@ -488,7 +488,7 @@ impl MoonDataTableState {
         self.viewport_width
     }
 
-    /// Record the measured width and resume normal fitting when the viewport changes.
+    /// Record the measured width and resume fitting a released drag when it changes.
     /// Returns whether the change warrants a new layout.
     pub fn set_viewport_width(&mut self, width: f32) -> bool {
         let width = width.max(0.0);
@@ -496,7 +496,9 @@ impl MoonDataTableState {
             return false;
         }
         self.viewport_width = width;
-        self.width_edit = None;
+        if matches!(self.width_edit, Some(drag::WidthEdit::Overflow { .. })) {
+            self.width_edit = None;
+        }
         true
     }
 
@@ -553,9 +555,22 @@ impl MoonDataTableState {
     pub fn set_column_width(&mut self, key: impl Into<String>, width: f32) {
         let key = key.into();
         let width = width.max(MIN_COLUMN_WIDTH);
-        self.width_edit =
-            (self.viewport_width > 0.0).then(|| drag::WidthEdit::Set(key.clone(), width));
-        self.column_widths.insert(key, width);
+        let prior = self.column_widths.insert(key.clone(), width);
+        if self.viewport_width > 0.0 {
+            let previous = match &self.width_edit {
+                Some(drag::WidthEdit::Set {
+                    key: last,
+                    width,
+                    previous,
+                }) if *last == key && Some(*width) == prior => *previous,
+                _ => prior,
+            };
+            self.width_edit = Some(drag::WidthEdit::Set {
+                key,
+                width,
+                previous,
+            });
+        }
     }
 
     pub fn set_column_order(&mut self, order: impl IntoIterator<Item = SharedString>) {
@@ -1049,11 +1064,10 @@ impl RenderOnce for MoonDataTable {
             .iter()
             .map(|column| column.key.clone())
             .collect();
-        let mut columns = Self::ordered_columns(self.columns, state.read(cx));
         let available = viewport_width - f32::from(window.pixel_snap(px(row_header_width)));
-        state
+        let columns = state
             .read(cx)
-            .layout_columns(&mut columns, available, width_policy, window);
+            .layout_columns(self.columns, available, width_policy, window);
         // Permutation: displayed column position -> index of that column in the original
         // (render_row) order. Used to reorder each row's cells in lockstep with the header.
         let cell_perm: Rc<Vec<usize>> = Rc::new(
