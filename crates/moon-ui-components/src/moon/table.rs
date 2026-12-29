@@ -404,14 +404,16 @@ impl VisibleColumns {
         let start = origin + window.pixel_snap(gutter);
         let mut left = start;
         for column in columns {
-            if window.pixel_snap(left - clip.right()) >= Pixels::ZERO {
+            // GPUI rounds the mask outward when painting. Compare snapped
+            // cell edges to the raw mask so even a fractional overlap counts.
+            if window.pixel_snap(left) >= clip.right() {
                 break;
             }
             let padding = window.pixel_snap(px(column.cell_pad_left))
                 + window.pixel_snap(px(column.cell_pad_right));
             left += window.pixel_snap(px(column.width)).max(padding);
             visible.end += 1;
-            if window.pixel_snap(left - clip.left()) <= Pixels::ZERO {
+            if window.pixel_snap(left) <= clip.left() {
                 visible.first = visible.end;
                 visible.skipped_width = left - start;
             }

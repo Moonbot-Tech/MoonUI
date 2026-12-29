@@ -339,9 +339,9 @@ impl MoonDataRow {
     /// Lay one element across the whole row, above the cells and outside their clipping.
     ///
     /// Forwards to [`MoonTableRow::banner`], which carries the contract: a section heading or any
-    /// other row-wide statement, on a row whose cells are decorative. The cells are still emitted
-    /// — they keep the column geometry and any background the row paints — the banner simply
-    /// covers them.
+    /// other row-wide statement, on a row whose cells are decorative. Visible cells retain
+    /// their positions beneath the banner, which spans the full row even when offscreen cells
+    /// are skipped.
     ///
     /// Args:
     ///     banner: The element to lay across the row.

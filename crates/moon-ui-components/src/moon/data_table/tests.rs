@@ -756,8 +756,65 @@ fn scrolled_rows_build_only_intersecting_cells(cx: &mut gpui::TestAppContext) {
     }
 }
 
-/// Catches stale cell order after dropping a header while scrolled, and a
-/// stale prefix when the caller hides the last remaining columns.
+/// A 1.5-device-pixel border clips the table a half pixel inside its layout.
+struct BorderedTable(gpui::Entity<MoonDataTableState>);
+
+impl gpui::Render for BorderedTable {
+    /// Constrain a 100px table between two fractional mask edges at 2x.
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+
+        div().size_full().child(
+            div()
+                .w(px(101.))
+                .h(px(120.))
+                .border(px(0.75))
+                .border_color(rgba_from(MoonPalette::active(cx).border, 1.))
+                .overflow_hidden()
+                .child(
+                    MoonDataTable::new("bordered", 1, |_, _, _| {
+                        MoonDataRow::new(["A", "B", "C"].map(MoonDataCell::text))
+                    })
+                    .columns([col("a", 100.), col("b", 99.), col("c", 100.)])
+                    .width_policy(MoonDataTableWidthPolicy::Preserve)
+                    .state(&self.0),
+                ),
+        )
+    }
+}
+
+/// Catches rounding the distance to the clip to zero. GPUI paints the
+/// outermost device pixel at both ends of a fractional mask.
+#[gpui::test]
+fn scrolled_cells_keep_the_last_pixel_under_a_fractional_clip(cx: &mut gpui::TestAppContext) {
+    cx.update(crate::init);
+    for palette in [MoonPalette::TERMINAL, MoonPalette::LIGHT] {
+        cx.update(|cx| MoonTheme::global_mut(cx).palette = palette);
+        let state = cx.new(|_| MoonDataTableState::new());
+        let window = cx.add_window(|_, _| BorderedTable(state.clone()));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let scroll = cx.read(|cx| state.read(cx).horizontal_scroll_handle());
+        scroll.set_offset(point(px(-99.5), px(0.)));
+        settle(&mut visual);
+        // The layout spans 0.5..100.5, the mask 0.75..100.25.
+        assert_eq!(scroll.bounds().size.width, px(100.));
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-0").unwrap().right(),
+            px(1.)
+        );
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-2").unwrap().left(),
+            px(100.)
+        );
+    }
+}
+
+/// Catches stale order after a header drop and a stale horizontal offset
+/// when a caller hides every column and then restores them.
 #[gpui::test]
 fn scrolled_header_drag_reorders_only_the_exposed_cells(cx: &mut gpui::TestAppContext) {
     cx.update(crate::init);
@@ -785,19 +842,22 @@ fn scrolled_header_drag_reorders_only_the_exposed_cells(cx: &mut gpui::TestAppCo
             window.draw(cx).clear();
         });
         assert_eq!(*probe.built.borrow(), ["d", "a"]);
-        visual.update(|window, cx| {
-            window
-                .root::<ScrolledTable>()
-                .flatten()
-                .unwrap()
-                .update(cx, |table, cx| {
-                    table.columns.clear();
-                    cx.notify();
-                });
+        let root = visual.update(|window, _| window.root::<ScrolledTable>().flatten().unwrap());
+        root.update(&mut visual, |table, cx| {
+            table.columns.clear();
+            cx.notify();
         });
         settle(&mut visual);
         assert_eq!(scroll.offset().x, px(0.));
-        assert!(visual.debug_bounds("moon-table-cell-0-1").is_none());
+        root.update(&mut visual, |table, cx| {
+            table.columns = probe.columns.clone();
+            cx.notify();
+        });
+        settle(&mut visual);
+        assert_eq!(
+            visual.debug_bounds("moon-table-cell-0-0").unwrap().left(),
+            px(20.)
+        );
     }
 }
 
