@@ -279,6 +279,10 @@ donor mirror check.
 
    - fix the regression; or
    - if the change is intentional, update the manifest/contract first and then
-     refresh the baseline in the same reviewed change.
+     refresh the baseline in the same reviewed change. If a component changes
+     class, add an entry to `docs/component-class-migrations.json` (`concept`,
+     `from`, `to`, non-empty `reason`) before the refresh: against the old
+     baseline the audit fails without it, and a refreshed baseline no longer
+     shows the change.
 
 5. Never refresh the baseline just to hide a regression.
