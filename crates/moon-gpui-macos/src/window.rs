@@ -540,6 +540,8 @@ struct MacWindowState {
     accesskit_adapter: Option<accesskit_macos::SubclassingAdapter>,
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<id>,
+    // A panel may outlive its owner while it is in the Dock.
+    minimized_panel_owner: Option<AnyWindowHandle>,
 }
 
 impl MacWindowState {
@@ -934,6 +936,7 @@ impl MacWindow {
                 closed: Arc::new(AtomicBool::new(false)),
                 accesskit_adapter: None,
                 sheet_parent: None,
+                minimized_panel_owner: None,
             })));
 
             (*native_window).set_ivar(
@@ -1132,16 +1135,22 @@ impl MacWindow {
         }
     }
 
+    /// Find a live owner by handle. AppKit's orderedWindows omits panels, which
+    /// can themselves own tools (for example, Settings opens the connection wizard).
     fn native_window_for_handle(target: AnyWindowHandle) -> Option<id> {
         unsafe {
             let app = NSApplication::sharedApplication(nil);
-            let windows: id = msg_send![app, orderedWindows];
+            let windows: id = msg_send![app, windows];
             let count: NSUInteger = msg_send![windows, count];
 
             for i in 0..count {
                 let window: id = msg_send![windows, objectAtIndex:i];
-                if is_gpui_window(window) && get_window_state(&*window).lock().handle == target {
-                    return Some(window);
+                if is_gpui_window(window) {
+                    let state = get_window_state(&*window);
+                    let lock = state.lock();
+                    if lock.handle == target && !lock.closed.load(Ordering::Acquire) {
+                        return Some(window);
+                    }
                 }
             }
 
@@ -2585,9 +2594,27 @@ extern "C" fn window_did_resize(this: &Object, _: Sel, _: id) {
     }
 }
 
-/// Recheck the normal frame after leaving the Dock.
+/// Restore the panel's live owner and recheck the normal frame after leaving the Dock.
 extern "C" fn window_did_restore(this: &Object, _: Sel, _: id) {
     let state = unsafe { get_window_state(this) };
+    let saved_owner = state.lock().minimized_panel_owner.take();
+    if let Some(owner) = saved_owner {
+        // The owner could have moved to another display while the panel was in the Dock.
+        let window = this as *const Object as id;
+        unsafe {
+            if let Some(parent) = MacWindow::native_window_for_handle(owner)
+                && !on_different_displays(window, parent)
+            {
+                let _: () = msg_send![
+                    parent,
+                    addChildWindow:window
+                    ordered:NSWindowOrderingMode::NSWindowAbove
+                ];
+            } else {
+                let _: () = msg_send![window, setExcludedFromWindowsMenu: NO];
+            }
+        }
+    }
     if state.lock().fit_on_restore {
         request_minimum_fit(state);
     }
@@ -2684,8 +2711,24 @@ fn finish_child_drag(window: id) {
     }
 }
 
+/// Minimizing an attached panel takes the entire window group off screen, even though
+/// AppKit still reports the owner as visible. Detach only for the panel's stay in the Dock.
 extern "C" fn window_will_miniaturize(this: &Object, _: Sel, _: id) {
-    finish_child_drag(this as *const Object as id);
+    let window = this as *const Object as id;
+    finish_child_drag(window);
+    unsafe {
+        let parent: id = msg_send![window, parentWindow];
+        if parent.is_null() || !is_gpui_window(parent) {
+            return;
+        }
+        let state = get_window_state(this);
+        if state.lock().sheet_parent.is_some() {
+            return;
+        }
+        let owner = get_window_state(&*parent).lock().handle;
+        state.lock().minimized_panel_owner = Some(owner);
+        let _: () = msg_send![parent, removeChildWindow: window];
+    }
 }
 
 /// Refresh scale, ownership and any work-area cap on the new screen.
@@ -2699,6 +2742,17 @@ extern "C" fn window_did_change_screen(this: &Object, _: Sel, _: id) {
     update_window_scale_factor(&window_state);
     if window_state.lock().runtime_minimum.is_some() {
         request_minimum_fit(window_state);
+    }
+}
+
+/// Only split a pair of live AppKit windows when both have known, distinct displays.
+unsafe fn on_different_displays(window: id, parent: id) -> bool {
+    unsafe {
+        let screen = window.screen();
+        let parent_screen = parent.screen();
+        !screen.is_null()
+            && !parent_screen.is_null()
+            && display_id_for_screen(screen) != display_id_for_screen(parent_screen)
     }
 }
 
@@ -2728,14 +2782,9 @@ unsafe fn detach_child_window_on_foreign_screen(native_window: id) {
             Some((_, parent)) => parent,
             None => msg_send![native_window, parentWindow],
         };
-        if parent.is_null() || native_window.isKeyWindow() == NO {
-            return;
-        }
-        let screen = native_window.screen();
-        let parent_screen: id = msg_send![parent, screen];
-        if screen.is_null()
-            || parent_screen.is_null()
-            || display_id_for_screen(screen) == display_id_for_screen(parent_screen)
+        if parent.is_null()
+            || native_window.isKeyWindow() == NO
+            || !on_different_displays(native_window, parent)
         {
             return;
         }
