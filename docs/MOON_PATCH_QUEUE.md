@@ -247,6 +247,13 @@ switches them to version dependencies for publish-style output.
      Keep the temporary detach in `start_window_move` as well. AppKit throttles
      attached panels during a drag. Restore the link in AppKit event order unless
      the panel crossed to another display, even if it returned in the same drag.
+     Look up owners in `NSApp.windows`. The ordered list omits panels, so it
+     loses the link from a tool to another tool it opens.
+     Minimizing an attached panel can take the whole group off screen while
+     AppKit still reports the owner as visible. Keep the detach in
+     `window_will_miniaturize` and restore the link in `window_did_restore`
+     only if the owner still exists on the same display. Check the actual
+     workspace after minimizing a tool, especially in native full screen.
    - A window move does not redraw: Zed routes the platform's moved callback
      through `Window::bounds_changed`, which refreshes unconditionally, so every
      step of a window drag rebuilt the whole element tree for an unchanged
